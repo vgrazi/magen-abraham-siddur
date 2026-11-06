@@ -64,7 +64,7 @@ public class SiddurChatGPT extends Lifecycle {
         Form form = new PinchZoomForm("Hebrew Smart Siddur");
         form.setScrollableY(true);
 
-        Label tradition = new Label("Syrian Edot HaMizrach");
+        Label tradition = new Label("Magen Abraham Siddur");
         tradition.setUIID("SmallLabel");
         content = new Container(BoxLayout.y());
         form.addAll(tradition, content);
@@ -347,9 +347,13 @@ public class SiddurChatGPT extends Lifecycle {
         return Math.max(MIN_FONT_CAP, Display.getInstance().getDisplayWidth() / 6);
     }
 
+    private static int clampFont(int size) {
+        return Math.max(MIN_FONT, Math.min(maxFont(), size));
+    }
+
     /** Applies a clamped size and reflows the layout so the text wraps instead of being clipped. */
     private void setFontSize(int size) {
-        int clamped = Math.max(MIN_FONT, Math.min(maxFont(), size));
+        int clamped = clampFont(size);
         if (clamped == fontSize) return;
         fontSize = clamped;
         for (Resizable label : hebrewLabels) label.applyFontSize(fontSize);
@@ -363,12 +367,23 @@ public class SiddurChatGPT extends Lifecycle {
     }
 
     /**
+     * How often, at most, a pinch re-lays out the text. Re-wrapping every line is far too slow to
+     * do on each of the ~60 move events a second a pinch produces: they queue up and the text keeps
+     * resizing after the fingers stop. Instead the gesture records a target size and the layout
+     * catches up to the latest target on this interval.
+     */
+    private static final int RESIZE_INTERVAL_MS = 50;
+
+    /**
      * Pinch anywhere on the screen resizes the text. Codename One reports a pinch only to
      * the component under the first finger, so it is intercepted here at the Form level.
      */
     private final class PinchZoomForm extends Form {
         private double startDistance = -1;
         private int startFontSize;
+        /** Size the gesture is asking for but not yet laid out; -1 when none. */
+        private int targetFontSize = -1;
+        private boolean resizeScheduled;
 
         PinchZoomForm(String title) { super(title, BoxLayout.y()); }
 
@@ -387,10 +402,10 @@ public class SiddurChatGPT extends Lifecycle {
                 // The scale is measured from where the fingers started, against the size
                 // at that moment, so the text tracks the fingers smoothly in both directions.
                 startDistance = distance;
-                startFontSize = fontSize;
+                startFontSize = currentTarget();
                 return;
             }
-            setFontSize((int) Math.round(startFontSize * distance / startDistance));
+            requestFontSize((int) Math.round(startFontSize * distance / startDistance));
         }
 
         /**
@@ -401,10 +416,10 @@ public class SiddurChatGPT extends Lifecycle {
         @Override
         protected boolean pinch(float scale) {
             if (startDistance >= 0 || scale <= 0) return startDistance >= 0; // a touch pinch is in progress
-            int target = (int) Math.round(fontSize * scale);
-            if (target == fontSize && scale != 1f) target += scale > 1 ? 1 : -1;
-            setFontSize(target);
-            saveFontSize();
+            int base = currentTarget();
+            int target = (int) Math.round(base * scale);
+            if (target == base && scale != 1f) target += scale > 1 ? 1 : -1;
+            requestFontSize(target);
             return true;
         }
 
@@ -417,6 +432,35 @@ public class SiddurChatGPT extends Lifecycle {
         private void endPinch() {
             if (startDistance < 0) return;
             startDistance = -1;
+            flushFontSize();
+        }
+
+        /** The latest size asked for, including one not yet laid out. */
+        private int currentTarget() {
+            return targetFontSize >= 0 ? targetFontSize : fontSize;
+        }
+
+        /** Records the size the gesture wants and makes sure a layout pass is coming. */
+        private void requestFontSize(int size) {
+            targetFontSize = clampFont(size);
+            if (resizeScheduled) return;
+            resizeScheduled = true;
+            UITimer.timer(RESIZE_INTERVAL_MS, false, this, () -> {
+                resizeScheduled = false;
+                if (startDistance >= 0) {
+                    // Touch pinch still going: show the latest size; it is saved when the pinch ends.
+                    if (targetFontSize >= 0) setFontSize(targetFontSize);
+                } else {
+                    flushFontSize(); // trackpad steps have no "end" event, so save here
+                }
+            });
+        }
+
+        /** Applies any size not yet shown and stores it. */
+        private void flushFontSize() {
+            if (targetFontSize < 0) return;
+            setFontSize(targetFontSize);
+            targetFontSize = -1;
             saveFontSize();
         }
     }
@@ -471,9 +515,13 @@ public class SiddurChatGPT extends Lifecycle {
         return englishBaseFont;
     }
 
+    /** English instructions are drawn at this fraction of the Hebrew size, so they read as secondary. */
+    private static final float INSTRUCTION_FONT_RATIO = 0.3f;
+
     /**
      * An English instruction collapsed behind a ▸ arrow; tapping the arrow opens or
-     * closes it. Text is drawn at the same size as the Hebrew.
+     * closes it. Text is drawn smaller than the Hebrew (see {@link #INSTRUCTION_FONT_RATIO})
+     * and scales with it when the user pinches.
      */
     private final class InstructionDropdown extends Container {
         private final Button header = new Button("▸");
@@ -499,14 +547,27 @@ public class SiddurChatGPT extends Lifecycle {
         public void applyFontSize(int size) {
             Font font = englishFont();
             if (font == null) return;
-            Font sized = font.derive(size, Font.STYLE_PLAIN);
+            Font sized = font.derive(Math.max(MIN_FONT, Math.round(size * INSTRUCTION_FONT_RATIO)),
+                    Font.STYLE_PLAIN);
             header.getAllStyles().setFont(sized);
             body.getTextAllStyles().setFont(sized);
             header.setShouldCalcPreferredSize(true);
-            body.getTextComponent().setShouldCalcPreferredSize(true);
-            body.setShouldCalcPreferredSize(true);
+            rewrap(body);
             repaint();
         }
+    }
+
+    /**
+     * Makes a SpanLabel re-break its lines for the current font, so text that no longer fits the
+     * screen width spills onto the next line. Codename One's TextArea caches its line breaks and
+     * only recomputes them when its width or text changes — not its font — so without this the old
+     * breaks are kept after a pinch-zoom and enlarged lines run off the edge of the screen.
+     */
+    private static void rewrap(SpanLabel label) {
+        com.codename1.ui.TextArea text = label.getTextComponent();
+        text.setText(text.getText()); // clears the cached line breaks
+        text.setShouldCalcPreferredSize(true);
+        label.setShouldCalcPreferredSize(true);
     }
 
     /** A SpanLabel (not a Label) so long lines wrap at the screen edge instead of running off. */
@@ -517,9 +578,7 @@ public class SiddurChatGPT extends Lifecycle {
             Font font = hebrewFont();
             if (font != null) {
                 getTextAllStyles().setFont(font.derive(size, Font.STYLE_PLAIN));
-                // Re-measure so the text re-wraps to the screen width at the new size.
-                getTextComponent().setShouldCalcPreferredSize(true);
-                setShouldCalcPreferredSize(true);
+                rewrap(this);
                 repaint();
             }
         }
