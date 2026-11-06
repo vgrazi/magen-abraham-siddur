@@ -14,6 +14,7 @@ import com.codename1.ui.Font;
 import com.codename1.ui.Form;
 import com.codename1.ui.Component;
 import com.codename1.ui.Label;
+import com.codename1.ui.layouts.BorderLayout;
 import com.codename1.ui.layouts.BoxLayout;
 import com.codename1.ui.layouts.FlowLayout;
 import com.codename1.ui.plaf.Style;
@@ -42,12 +43,21 @@ public class SiddurChatGPT extends Lifecycle {
     private static final double DEFAULT_LONGITUDE = -73.96;
 
     private int fontSize;
-    private final List<Resizable> hebrewLabels = new ArrayList<>();
     /** Colour of words changed by a substitution. */
     private static final int SUBSTITUTED_COLOR = 0xcc0000;
-    private final List<InstructionDropdown> englishComponents = new ArrayList<>();
+    /** Pumpkin orange, behind the title bar. */
+    private static final int TITLE_BAR_COLOR = 0xff7518;
+    /**
+     * Behind the prayer text. It must be painted opaque: with a see-through page, each repaint draws
+     * over the last frame without clearing it, so after the text shrinks the old, larger rendering
+     * stays visible behind the new one. White, to match the theme's dark text and white labels.
+     */
+    private static final int PAGE_COLOR = 0xffffff;
     private Map<String, Object> contentRoot;
+    /** The prayer text: one child per line or instruction dropdown. */
     private Container content;
+    /** Scrolls {@link #content}; text is resized only where this is showing (see {@link #resizeVisible}). */
+    private Scroller scroller;
     private HalachicDay currentDay;
     private Simulator simulator;
     /** User switched on the bad-dream prayer for today; cleared when the Hebrew date changes. */
@@ -61,13 +71,19 @@ public class SiddurChatGPT extends Lifecycle {
         Object storedSize = Storage.getInstance().readObject(FONT_KEY);
         fontSize = storedSize instanceof Integer ? (Integer) storedSize : DEFAULT_FONT;
 
-        Form form = new PinchZoomForm("Hebrew Smart Siddur");
-        form.setScrollableY(true);
+        Form form = new PinchZoomForm("Magen Abraham Siddur");
+        paintTitleBar(form);
+        fillBackground(form, PAGE_COLOR);
+        fillBackground(form.getContentPane(), PAGE_COLOR);
 
-        Label tradition = new Label("Magen Abraham Siddur");
-        tradition.setUIID("SmallLabel");
         content = new Container(BoxLayout.y());
-        form.addAll(tradition, content);
+        // The text scrolls in its own container rather than the form's content pane, because
+        // resizeVisible() needs to set the scroll position, which Codename One only allows from
+        // inside the scrolling component.
+        scroller = new Scroller();
+        scroller.add(content);
+        scroller.addScrollListener((x, y, oldX, oldY) -> resizeVisible());
+        form.add(BorderLayout.CENTER, scroller);
 
         contentRoot = loadContent();
         simulator = new Simulator();
@@ -131,8 +147,6 @@ public class SiddurChatGPT extends Lifecycle {
         // Not shown on screen; written to the log for checking the date calculation.
         com.codename1.io.Log.p("Hebrew day: " + status);
         content.removeAll();
-        hebrewLabels.clear();
-        englishComponents.clear();
         addContent(content, contentRoot, conditions);
         Form form = content.getComponentForm();
         if (form != null) form.revalidate();
@@ -171,6 +185,23 @@ public class SiddurChatGPT extends Lifecycle {
         latitude = DEFAULT_LATITUDE;
         longitude = DEFAULT_LONGITUDE;
         locationSource = "default — " + DEFAULT_LOCATION_NAME + " (location unavailable)";
+    }
+
+    /** Fills the title bar with {@link #TITLE_BAR_COLOR}, replacing whatever the native theme draws. */
+    private static void paintTitleBar(Form form) {
+        Component[] parts = {form.getTitleArea(), form.getToolbar(), form.getToolbar().getTitleComponent()};
+        for (Component c : parts) {
+            if (c != null) fillBackground(c, TITLE_BAR_COLOR);
+        }
+    }
+
+    /** Paints a component with a solid colour, replacing whatever the native theme draws. */
+    private static void fillBackground(Component c, int color) {
+        Style s = c.getAllStyles();
+        s.setBgImage(null);
+        s.setBackgroundType(Style.BACKGROUND_NONE);
+        s.setBgColor(color);
+        s.setBgTransparency(255);
     }
 
     private static String round2(double v) {
@@ -218,7 +249,7 @@ public class SiddurChatGPT extends Lifecycle {
                     if (!conditions.shouldShow(line.get("conditional"))) continue;
                     String text = asString(line.get("text"));
                     if (text == null) continue;
-                    if (Boolean.TRUE.equals(line.get("instruction"))) {
+                    if (isTrue(line.get("instruction"))) {
                         addEnglish(target, text);
                     } else {
                         target.add(hebrewLine(text, line.get("substitutions"), conditions));
@@ -228,11 +259,19 @@ public class SiddurChatGPT extends Lifecycle {
         }
     }
 
+    /**
+     * Adds an English instruction. Instructions that come one after another (with no Hebrew
+     * between them) share a single dropdown rather than each getting its own arrow.
+     */
     private void addEnglish(Container target, String text) {
         if (text == null || text.trim().isEmpty()) return;
-        InstructionDropdown english = new InstructionDropdown(text);
-        englishComponents.add(english);
-        target.add(english);
+        int count = target.getComponentCount();
+        Component last = count == 0 ? null : target.getComponentAt(count - 1);
+        if (last instanceof InstructionDropdown) {
+            ((InstructionDropdown) last).append(text);
+            return;
+        }
+        target.add(new InstructionDropdown(text));
     }
 
     private PlaceholderLabel hebrewLabel(String text) {
@@ -242,7 +281,6 @@ public class SiddurChatGPT extends Lifecycle {
         label.getTextAllStyles().setAlignment(Component.CENTER);
         label.setTextBlockAlign(Component.CENTER);
         label.getAllStyles().setPadding(3, 3, 2, 2);
-        hebrewLabels.add(label);
         return label;
     }
 
@@ -283,14 +321,15 @@ public class SiddurChatGPT extends Lifecycle {
         }
         if (!changed.contains(Boolean.TRUE)) return hebrewLabel(text);
 
-        HighlightedLine line = new HighlightedLine(parts, changed);
-        hebrewLabels.add(line);
-        return line;
+        return new HighlightedLine(parts, changed);
     }
 
     /** Text whose font size follows the pinch gesture. */
     private interface Resizable {
         void applyFontSize(int size);
+
+        /** The size last applied, so text already at the current size is skipped. */
+        int appliedSize();
     }
 
     /**
@@ -300,6 +339,7 @@ public class SiddurChatGPT extends Lifecycle {
     private final class HighlightedLine extends Container implements Resizable {
         private final List<Label> words = new ArrayList<>();
         private final List<Boolean> wordChanged = new ArrayList<>();
+        private int appliedSize;
 
         HighlightedLine(List<String> parts, List<Boolean> changed) {
             super(new FlowLayout(Component.CENTER));
@@ -319,7 +359,11 @@ public class SiddurChatGPT extends Lifecycle {
         }
 
         @Override
+        public int appliedSize() { return appliedSize; }
+
+        @Override
         public void applyFontSize(int size) {
+            appliedSize = size;
             Font font = hebrewFont();
             if (font == null) return;
             Font sized = font.derive(size, Font.STYLE_PLAIN);
@@ -351,15 +395,82 @@ public class SiddurChatGPT extends Lifecycle {
         return Math.max(MIN_FONT, Math.min(maxFont(), size));
     }
 
-    /** Applies a clamped size and reflows the layout so the text wraps instead of being clipped. */
+    /** Sets a clamped size and resizes the text on screen to it. */
     private void setFontSize(int size) {
         int clamped = clampFont(size);
         if (clamped == fontSize) return;
         fontSize = clamped;
-        for (Resizable label : hebrewLabels) label.applyFontSize(fontSize);
-        for (InstructionDropdown d : englishComponents) d.applyFontSize(fontSize);
-        Form current = Display.getInstance().getCurrent();
-        if (current != null) current.revalidate();
+        resizeVisible();
+    }
+
+    /**
+     * How far beyond the top and bottom of the screen, as a fraction of its height, text is also
+     * resized, so lines scrolled in a little way are already at the new size.
+     */
+    private static final float OFFSCREEN_MARGIN = 0.25f;
+    /** Guards against re-entry: restoring the scroll position fires the scroll listener. */
+    private boolean resizingVisible;
+
+    /**
+     * Brings the text on screen (plus {@link #OFFSCREEN_MARGIN}) to {@link #fontSize} and reflows.
+     * Re-wrapping every line of the prayer on each pinch step is what made resizing slow, so text
+     * further away keeps its old size until it is scrolled near the screen; the scroll listener
+     * calls this again then.
+     *
+     * <p>The line at the top of the screen is held in place, so lines above it changing height
+     * (when scrolling up into stale text, or within the margin) don't make the text jump.
+     */
+    private void resizeVisible() {
+        Form form = content.getComponentForm();
+        if (form == null || resizingVisible) return;
+        resizingVisible = true;
+        try {
+            // Shrinking text pulls more lines onto the screen, so repeat until none in view are stale.
+            for (int pass = 0; pass < 5; pass++) {
+                int top = scroller.getScrollY();
+                int height = scroller.getHeight();
+                int margin = Math.round(height * OFFSCREEN_MARGIN);
+                int from = top - margin;
+                int to = top + height + margin;
+
+                Component anchor = null;
+                int anchorOffset = 0;
+                boolean resized = false;
+                for (int i = 0; i < content.getComponentCount(); i++) {
+                    Component c = content.getComponentAt(i);
+                    int y = content.getY() + c.getY();
+                    int bottom = y + c.getHeight();
+                    if (anchor == null && bottom > top) {
+                        anchor = c;
+                        anchorOffset = y - top;
+                    }
+                    if (y > to) break;
+                    if (bottom < from || !(c instanceof Resizable)) continue;
+                    Resizable r = (Resizable) c;
+                    if (r.appliedSize() == fontSize) continue;
+                    r.applyFontSize(fontSize);
+                    resized = true;
+                }
+                if (!resized) break;
+                form.revalidate();
+                if (anchor != null) scroller.scrollTo(content.getY() + anchor.getY() - anchorOffset);
+            }
+        } finally {
+            resizingVisible = false;
+        }
+    }
+
+    /** The scrolling area holding the text; exists so {@link #resizeVisible} can set the scroll position. */
+    private static final class Scroller extends Container {
+        Scroller() {
+            super(BoxLayout.y());
+            setScrollableY(true);
+        }
+
+        void scrollTo(int y) {
+            int max = Math.max(0, getScrollDimension().getHeight() - getHeight());
+            setScrollY(Math.max(0, Math.min(max, y)));
+        }
     }
 
     private void saveFontSize() {
@@ -385,7 +496,10 @@ public class SiddurChatGPT extends Lifecycle {
         private int targetFontSize = -1;
         private boolean resizeScheduled;
 
-        PinchZoomForm(String title) { super(title, BoxLayout.y()); }
+        PinchZoomForm(String title) {
+            super(title, new BorderLayout());
+            setScrollable(false); // the Scroller inside does the scrolling
+        }
 
         @Override
         public void pointerDragged(int[] x, int[] y) {
@@ -486,6 +600,14 @@ public class SiddurChatGPT extends Lifecycle {
         return value instanceof String ? (String) value : null;
     }
 
+    /**
+     * A JSON {@code true}. Codename One's JSONParser returns booleans as the String "true" unless
+     * {@code JSONParser.setUseBoolean(true)} is set, so both forms are accepted.
+     */
+    private static boolean isTrue(Object value) {
+        return Boolean.TRUE.equals(value) || "true".equals(value);
+    }
+
     // First argument is the font's PostScript name (required by iOS); second is the file in src/main/resources.
     private static final String HEBREW_FONT_NAME = "ToprVilnaDMD-Normal";
     private static final String HEBREW_FONT_FILE = "ToprVilnaDMD-Normal-v2.0.ttf";
@@ -516,16 +638,23 @@ public class SiddurChatGPT extends Lifecycle {
     }
 
     /** English instructions are drawn at this fraction of the Hebrew size, so they read as secondary. */
-    private static final float INSTRUCTION_FONT_RATIO = 0.3f;
+    private static final float INSTRUCTION_FONT_RATIO = 0.5f;
+    /**
+     * Smallest size for English instructions. Kept separate from {@link #MIN_FONT} (the Hebrew
+     * minimum): at typical Hebrew sizes the ratio gives less than MIN_FONT, so using it here
+     * pinned the English at MIN_FONT and changes to the ratio had no effect.
+     */
+    private static final int MIN_INSTRUCTION_FONT = 8;
 
     /**
      * An English instruction collapsed behind a ▸ arrow; tapping the arrow opens or
      * closes it. Text is drawn smaller than the Hebrew (see {@link #INSTRUCTION_FONT_RATIO})
      * and scales with it when the user pinches.
      */
-    private final class InstructionDropdown extends Container {
+    private final class InstructionDropdown extends Container implements Resizable {
         private final Button header = new Button("▸");
         private final SpanLabel body;
+        private int appliedSize;
 
         InstructionDropdown(String text) {
             super(BoxLayout.y());
@@ -544,10 +673,21 @@ public class SiddurChatGPT extends Lifecycle {
             applyFontSize(fontSize);
         }
 
+        /** Adds another instruction to this dropdown, on its own line. */
+        void append(String text) {
+            body.setText(body.getText() + "\n" + text);
+            rewrap(body);
+        }
+
+        @Override
+        public int appliedSize() { return appliedSize; }
+
+        @Override
         public void applyFontSize(int size) {
+            appliedSize = size;
             Font font = englishFont();
             if (font == null) return;
-            Font sized = font.derive(Math.max(MIN_FONT, Math.round(size * INSTRUCTION_FONT_RATIO)),
+            Font sized = font.derive(Math.max(MIN_INSTRUCTION_FONT, Math.round(size * INSTRUCTION_FONT_RATIO)),
                     Font.STYLE_PLAIN);
             header.getAllStyles().setFont(sized);
             body.getTextAllStyles().setFont(sized);
@@ -572,9 +712,16 @@ public class SiddurChatGPT extends Lifecycle {
 
     /** A SpanLabel (not a Label) so long lines wrap at the screen edge instead of running off. */
     private final class PlaceholderLabel extends SpanLabel implements Resizable {
+        private int appliedSize;
+
         PlaceholderLabel(String text) { super(text); applyFontSize(fontSize); }
 
+        @Override
+        public int appliedSize() { return appliedSize; }
+
+        @Override
         public void applyFontSize(int size) {
+            appliedSize = size;
             Font font = hebrewFont();
             if (font != null) {
                 getTextAllStyles().setFont(font.derive(size, Font.STYLE_PLAIN));

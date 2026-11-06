@@ -68,13 +68,23 @@
           "instruction": "Summer: from Musaf of the first day of Pesah through Shaharit of Shemini Aseret. Winter: from Musaf of Shemini Aseret through Shaharit of the first day of Pesah.",
           "lines": [
             {
-              "text": "Summer מוֹרִיד הַטָּל",
+              "text": "Summer",
+              "instruction": true,
+              "conditional": "summer"
+            },
+            {
+              "text": "מוֹרִיד הַטָּל",
               "lang": "he",
               "direction": "rtl",
               "conditional": "summer"
             },
             {
-              "text": "Winter מַשִּׁיב הָרֽוּחַ וּמוֹרִיד הַגֶּֽשֶׁם",
+              "text": "Winter",
+              "instruction": true,
+              "conditional": "winter"
+            },
+            {
+              "text": "מַשִּׁיב הָרֽוּחַ וּמוֹרִיד הַגֶּֽשֶׁם",
               "lang": "he",
               "direction": "rtl",
               "conditional": "winter"
@@ -336,7 +346,11 @@
               "direction": "rtl"
             },
             {
-              "text": "וִיהִי רָצוֹן מִלְּפָנֶֽיךָ יַהְוָהָ אֱלֹהֵֽינוּ וֵאלֹהֵי אֲבוֹתֵֽינוּ, שֶׁתַּזְמִין פַּרְנָסָתֵֽנוּ וּמְזוֹנוֹתֵֽינוּ, לִי וּלְכָל־אַנְשֵׁי בֵיתִי, הַיּוֹם וּבְכָל־יוֹם וָיוֹם, בְּרֶֽוַח וְלֹא בְצִמְצוּם, בְּכָבוֹד וְלֹא בְבִזּוּי, בְּנַֽחַת וְלֹא בְצַֽעַר, וְלֹא אֶצְטָרֵךְ לְמַתְּנוֹת בָּשָׂר וָדָם וְלֹא לִידֵי הַלְוָאָתָם, אֶֽלָּא מִיָּֽדְךָֽ הָֽרְחָבָֽה הַפְּתוּחָה וְהַמְּלֵאָה, בִּזְכוּת שִׁמְךָ הַגָּדוֹל (Have in mind דִיקָרְנוֹסָא) הַמְּמֻנֶּה עַל הַפַּרְנָסָה:",
+              "text": "At 'bizchut shimcha hagadol', have in mind דִיקָרְנוֹסָא",
+              "instruction": true
+            },
+            {
+              "text": "וִיהִי רָצוֹן מִלְּפָנֶֽיךָ יַהְוָהָ אֱלֹהֵֽינוּ וֵאלֹהֵי אֲבוֹתֵֽינוּ, שֶׁתַּזְמִין פַּרְנָסָתֵֽנוּ וּמְזוֹנוֹתֵֽינוּ, לִי וּלְכָל־אַנְשֵׁי בֵיתִי, הַיּוֹם וּבְכָל־יוֹם וָיוֹם, בְּרֶֽוַח וְלֹא בְצִמְצוּם, בְּכָבוֹד וְלֹא בְבִזּוּי, בְּנַֽחַת וְלֹא בְצַֽעַר, וְלֹא אֶצְטָרֵךְ לְמַתְּנוֹת בָּשָׂר וָדָם וְלֹא לִידֵי הַלְוָאָתָם, אֶֽלָּא מִיָּֽדְךָֽ הָֽרְחָבָֽה הַפְּתוּחָה וְהַמְּלֵאָה, בִּזְכוּת שִׁמְךָ הַגָּדוֹל הַמְּמֻנֶּה עַל הַפַּרְנָסָה:",
               "lang": "he",
               "direction": "rtl"
             },
@@ -396,19 +410,34 @@
               "direction": "rtl"
             },
             {
-              "text": "Rosh Hodesh: בְּיוֹם רֹאשׁ חֹֽדֶשׁ הַזֶּה",
+              "text": "Rosh Hodesh",
+              "instruction": true,
+              "conditional": "rosh_hodesh"
+            },
+            {
+              "text": "בְּיוֹם רֹאשׁ חֹֽדֶשׁ הַזֶּה",
               "lang": "he",
               "direction": "rtl",
               "conditional": "rosh_hodesh"
             },
             {
-              "text": "Hol Hammo'ed Pesah: בְּיוֹם חַג הַמַּצּוֹת הַזֶּה, בְּיוֹם מִקְרָא קֹֽדֶשׁ הַזֶּה",
+              "text": "Hol Hammo'ed Pesah",
+              "instruction": true,
+              "conditional": "hol_hamoed_pesah"
+            },
+            {
+              "text": "בְּיוֹם חַג הַמַּצּוֹת הַזֶּה, בְּיוֹם מִקְרָא קֹֽדֶשׁ הַזֶּה",
               "lang": "he",
               "direction": "rtl",
               "conditional": "hol_hamoed_pesah"
             },
             {
-              "text": "Hol Hammo'ed Succot: בְּיוֹם חַג הַסֻּכּוֹת הַזֶּה, בְּיוֹם מִקְרָא קֹֽדֶשׁ הַזֶּה",
+              "text": "Hol Hammo'ed Succot",
+              "instruction": true,
+              "conditional": "hol_hamoed_succot"
+            },
+            {
+              "text": "בְּיוֹם חַג הַסֻּכּוֹת הַזֶּה, בְּיוֹם מִקְרָא קֹֽדֶשׁ הַזֶּה",
               "lang": "he",
               "direction": "rtl",
               "conditional": "hol_hamoed_succot"
