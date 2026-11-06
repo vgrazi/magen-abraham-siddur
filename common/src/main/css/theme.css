@@ -1,0 +1,9 @@
+#Constants {
+    includeNativeBool: true;
+}
+
+SmallLabel {
+    font-size: 3mm;
+    color: #555555;
+    padding: 1mm;
+}

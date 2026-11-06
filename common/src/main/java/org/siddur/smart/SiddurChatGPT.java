@@ -1,0 +1,527 @@
+package org.siddur.smart;
+
+import com.codename1.components.SpanLabel;
+import com.codename1.io.Storage;
+import com.codename1.io.JSONParser;
+import com.codename1.location.Location;
+import com.codename1.location.LocationManager;
+import com.codename1.ui.util.UITimer;
+import com.codename1.system.Lifecycle;
+import com.codename1.ui.Button;
+import com.codename1.ui.Display;
+import com.codename1.ui.Container;
+import com.codename1.ui.Font;
+import com.codename1.ui.Form;
+import com.codename1.ui.Component;
+import com.codename1.ui.Label;
+import com.codename1.ui.layouts.BoxLayout;
+import com.codename1.ui.layouts.FlowLayout;
+import com.codename1.ui.plaf.Style;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.Reader;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Shows the prayer content that applies on the current Hebrew day (see {@link DayConditions}
+ * for which tags are recognised and {@link HalachicDay} for the sunset day boundary).
+ */
+public class SiddurChatGPT extends Lifecycle {
+    private static final String FONT_KEY = "siddur.fontSize";
+    private static final int MIN_FONT = 18;
+    /** The maximum size never drops below this, even on a narrow screen. */
+    private static final int MIN_FONT_CAP = 48;
+    /** Starting size before the user has pinched. */
+    private static final int DEFAULT_FONT = 40;
+    private static final String LOCATION_KEY = "siddur.lastLocation";
+    /** Used until the device reports a location. */
+    private static final String DEFAULT_LOCATION_NAME = "Brooklyn, NY";
+    private static final double DEFAULT_LATITUDE = 40.61;
+    private static final double DEFAULT_LONGITUDE = -73.96;
+
+    private int fontSize;
+    private final List<Resizable> hebrewLabels = new ArrayList<>();
+    /** Colour of words changed by a substitution. */
+    private static final int SUBSTITUTED_COLOR = 0xcc0000;
+    private final List<InstructionDropdown> englishComponents = new ArrayList<>();
+    private Map<String, Object> contentRoot;
+    private Container content;
+    private HalachicDay currentDay;
+    private Simulator simulator;
+    /** User switched on the bad-dream prayer for today; cleared when the Hebrew date changes. */
+    private boolean badDream;
+    private volatile double latitude = DEFAULT_LATITUDE;
+    private volatile double longitude = DEFAULT_LONGITUDE;
+    private volatile String locationSource = "default — " + DEFAULT_LOCATION_NAME;
+
+    @Override
+    public void runApp() {
+        Object storedSize = Storage.getInstance().readObject(FONT_KEY);
+        fontSize = storedSize instanceof Integer ? (Integer) storedSize : DEFAULT_FONT;
+
+        Form form = new PinchZoomForm("Hebrew Smart Siddur");
+        form.setScrollableY(true);
+
+        Label tradition = new Label("Syrian Edot HaMizrach");
+        tradition.setUIID("SmallLabel");
+        content = new Container(BoxLayout.y());
+        form.addAll(tradition, content);
+
+        contentRoot = loadContent();
+        simulator = new Simulator();
+        form.getToolbar().addCommandToOverflowMenu("Simulator", null,
+                evt -> simulator.show(form, () -> applyDay(true)));
+        form.getToolbar().addCommandToOverflowMenu("Bad-dream prayer: show / hide", null, evt -> {
+            badDream = !badDream;
+            applyDay(true);
+        });
+
+        form.show();
+        refreshDay(true);
+        // Re-check once a minute so the content switches over at sunset while the app is open.
+        UITimer.timer(60000, true, form, () -> refreshDay(false));
+    }
+
+    @Override
+    public void start() {
+        boolean resuming = getCurrentForm() != null;
+        super.start();
+        if (resuming) refreshDay(true);
+    }
+
+    /**
+     * Works out the current Hebrew day in the background (location lookup can block) and rebuilds
+     * the content if the day changed. {@code lookUpLocation} re-queries the device location.
+     */
+    private void refreshDay(boolean lookUpLocation) {
+        if (lookUpLocation) {
+            Display.getInstance().scheduleBackgroundTask(() -> {
+                updateLocation();
+                Display.getInstance().callSerially(() -> applyDay(false));
+            });
+        } else {
+            applyDay(false);
+        }
+    }
+
+    private void applyDay(boolean force) {
+        HalachicDay day = simulator.isEnabled()
+                ? HalachicDay.resolve(simulator.millis(), simulator.latitude(), simulator.longitude(),
+                        simulator.timeZone())
+                : HalachicDay.resolve(System.currentTimeMillis(), latitude, longitude);
+        boolean newDate = currentDay == null || currentDay.date.fixed != day.date.fixed;
+        // Some wording changes at midday (e.g. Mashiv HaRuach on Shemini Aseret), so rebuild then too.
+        boolean dayChanged = force || newDate || currentDay.beforeMidday != day.beforeMidday;
+        if (newDate) badDream = false; // a personal, same-day condition
+        currentDay = day;
+        DayConditions conditions = DayConditions.forDay(day);
+        if (badDream) conditions = conditions.with(DayConditions.BAD_DREAM);
+
+        StringBuilder status = new StringBuilder();
+        if (simulator.isEnabled()) status.append("SIMULATED — ").append(simulator.describe()).append('\n');
+        status.append(day.date.dayName()).append(", ").append(day.date);
+        if (day.afterSunset) status.append(" (after sunset)");
+        List<String> active = conditions.describe();
+        if (badDream) active.add("bad-dream prayer on");
+        if (!active.isEmpty()) status.append(" · ").append(join(active));
+        if (!simulator.isEnabled()) status.append("\nLocation: ").append(locationSource);
+        if (!dayChanged) return;
+        // Not shown on screen; written to the log for checking the date calculation.
+        com.codename1.io.Log.p("Hebrew day: " + status);
+        content.removeAll();
+        hebrewLabels.clear();
+        englishComponents.clear();
+        addContent(content, contentRoot, conditions);
+        Form form = content.getComponentForm();
+        if (form != null) form.revalidate();
+    }
+
+    /** Device location if available, else the last one we saw, else {@link #DEFAULT_LOCATION_NAME}. */
+    private void updateLocation() {
+        Location loc = null;
+        try {
+            LocationManager lm = LocationManager.getLocationManager();
+            loc = lm.getLastKnownLocation();
+            if (loc == null) loc = lm.getCurrentLocationSync(10000);
+        } catch (Throwable t) {
+            com.codename1.io.Log.e(t);
+        }
+        if (loc != null && (loc.getLatitude() != 0 || loc.getLongitude() != 0)) {
+            latitude = loc.getLatitude();
+            longitude = loc.getLongitude();
+            locationSource = "device (" + round2(latitude) + ", " + round2(longitude) + ")";
+            Storage.getInstance().writeObject(LOCATION_KEY, latitude + "," + longitude);
+            return;
+        }
+        Object stored = Storage.getInstance().readObject(LOCATION_KEY);
+        if (stored instanceof String) {
+            String s = (String) stored;
+            int comma = s.indexOf(',');
+            try {
+                latitude = Double.parseDouble(s.substring(0, comma));
+                longitude = Double.parseDouble(s.substring(comma + 1));
+                locationSource = "last known (" + round2(latitude) + ", " + round2(longitude) + ")";
+                return;
+            } catch (RuntimeException ignored) {
+                // fall through to default
+            }
+        }
+        latitude = DEFAULT_LATITUDE;
+        longitude = DEFAULT_LONGITUDE;
+        locationSource = "default — " + DEFAULT_LOCATION_NAME + " (location unavailable)";
+    }
+
+    private static String round2(double v) {
+        return String.valueOf(Math.round(v * 100) / 100.0);
+    }
+
+    private static String join(List<String> items) {
+        StringBuilder sb = new StringBuilder();
+        for (String s : items) {
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(s);
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Adds the content that applies today. Prayers, sections and lines carrying a
+     * {@code "conditional"} tag are skipped unless {@link DayConditions} says that tag is active.
+     */
+    private void addContent(Container target, Map<String, Object> root, DayConditions conditions) {
+        List<?> prayers = root == null ? null : asList(root.get("prayers"));
+        if (prayers == null || prayers.isEmpty()) {
+            target.add(hebrewLabel("[PLACEHOLDER: user-provided Hebrew content goes here]"));
+            return;
+        }
+        for (Object p : prayers) {
+            if (!(p instanceof Map)) continue;
+            Map<?, ?> prayer = (Map<?, ?>) p;
+            if (!conditions.shouldShow(prayer.get("conditional"))) continue;
+            addEnglish(target, asString(prayer.get("instruction")));
+
+            List<?> sections = asList(prayer.get("sections"));
+            if (sections == null) continue;
+            for (Object s : sections) {
+                if (!(s instanceof Map)) continue;
+                Map<?, ?> section = (Map<?, ?>) s;
+                if (!conditions.shouldShow(section.get("conditional"))) continue;
+                addEnglish(target, asString(section.get("instruction")));
+
+                List<?> lines = asList(section.get("lines"));
+                if (lines == null) continue;
+                for (Object l : lines) {
+                    if (!(l instanceof Map)) continue;
+                    Map<?, ?> line = (Map<?, ?>) l;
+                    if (!conditions.shouldShow(line.get("conditional"))) continue;
+                    String text = asString(line.get("text"));
+                    if (text == null) continue;
+                    if (Boolean.TRUE.equals(line.get("instruction"))) {
+                        addEnglish(target, text);
+                    } else {
+                        target.add(hebrewLine(text, line.get("substitutions"), conditions));
+                    }
+                }
+            }
+        }
+    }
+
+    private void addEnglish(Container target, String text) {
+        if (text == null || text.trim().isEmpty()) return;
+        InstructionDropdown english = new InstructionDropdown(text);
+        englishComponents.add(english);
+        target.add(english);
+    }
+
+    private PlaceholderLabel hebrewLabel(String text) {
+        PlaceholderLabel label = new PlaceholderLabel(text);
+        label.setRTL(true);
+        label.getTextComponent().setRTL(true);
+        label.getTextAllStyles().setAlignment(Component.CENTER);
+        label.setTextBlockAlign(Component.CENTER);
+        label.getAllStyles().setPadding(3, 3, 2, 2);
+        hebrewLabels.add(label);
+        return label;
+    }
+
+    /**
+     * A Hebrew line, applying any active substitutions. Each substitution in the JSON looks like
+     * {@code {"conditional": "<id>", "from": "<exact text>", "to": "<replacement>"}}; when the condition
+     * is active, the first occurrence of "from" is replaced and the replacement is drawn in red.
+     */
+    private Component hebrewLine(String text, Object substitutions, DayConditions conditions) {
+        List<?> subs = asList(substitutions);
+        if (subs == null) return hebrewLabel(text);
+
+        // Segments of [text, changed?] in reading order.
+        List<String> parts = new ArrayList<>();
+        List<Boolean> changed = new ArrayList<>();
+        parts.add(text);
+        changed.add(Boolean.FALSE);
+        for (Object o : subs) {
+            if (!(o instanceof Map)) continue;
+            Map<?, ?> sub = (Map<?, ?>) o;
+            String from = asString(sub.get("from"));
+            String to = asString(sub.get("to"));
+            if (from == null || to == null || !conditions.shouldShow(sub.get("conditional"))) continue;
+            boolean found = false;
+            for (int i = 0; i < parts.size() && !found; i++) {
+                if (changed.get(i)) continue;
+                String p = parts.get(i);
+                int at = p.indexOf(from);
+                if (at < 0) continue;
+                parts.set(i, p.substring(0, at));
+                parts.add(i + 1, to);
+                changed.add(i + 1, Boolean.TRUE);
+                parts.add(i + 2, p.substring(at + from.length()));
+                changed.add(i + 2, Boolean.FALSE);
+                found = true;
+            }
+            if (!found) com.codename1.io.Log.p("Substitution text not found in line: " + from);
+        }
+        if (!changed.contains(Boolean.TRUE)) return hebrewLabel(text);
+
+        HighlightedLine line = new HighlightedLine(parts, changed);
+        hebrewLabels.add(line);
+        return line;
+    }
+
+    /** Text whose font size follows the pinch gesture. */
+    private interface Resizable {
+        void applyFontSize(int size);
+    }
+
+    /**
+     * A Hebrew line in which some words are coloured. Codename One labels have a single colour,
+     * so the line is laid out word by word in a right-to-left, centred, wrapping flow.
+     */
+    private final class HighlightedLine extends Container implements Resizable {
+        private final List<Label> words = new ArrayList<>();
+        private final List<Boolean> wordChanged = new ArrayList<>();
+
+        HighlightedLine(List<String> parts, List<Boolean> changed) {
+            super(new FlowLayout(Component.CENTER));
+            setRTL(true);
+            getAllStyles().setPadding(3, 3, 2, 2);
+            for (int i = 0; i < parts.size(); i++) {
+                for (String word : com.codename1.util.StringUtil.tokenize(parts.get(i), ' ')) {
+                    if (word.length() == 0) continue;
+                    Label l = new Label(word);
+                    l.setRTL(true);
+                    words.add(l);
+                    wordChanged.add(changed.get(i));
+                    add(l);
+                }
+            }
+            applyFontSize(fontSize);
+        }
+
+        @Override
+        public void applyFontSize(int size) {
+            Font font = hebrewFont();
+            if (font == null) return;
+            Font sized = font.derive(size, Font.STYLE_PLAIN);
+            int gap = Math.max(1, sized.charWidth(' ') / 2);
+            int defaultColor = new Label().getUnselectedStyle().getFgColor();
+            for (int i = 0; i < words.size(); i++) {
+                Label l = words.get(i);
+                l.getAllStyles().setFont(sized);
+                l.getAllStyles().setFgColor(wordChanged.get(i) ? SUBSTITUTED_COLOR : defaultColor);
+                l.getAllStyles().setPaddingUnit(Style.UNIT_TYPE_PIXELS);
+                l.getAllStyles().setPadding(0, 0, gap, gap);
+                l.getAllStyles().setMargin(0, 0, 0, 0);
+                l.setShouldCalcPreferredSize(true);
+            }
+            setShouldCalcPreferredSize(true);
+            repaint();
+        }
+    }
+
+    /**
+     * Largest allowed size: a sixth of the screen width, so even at the maximum a line still holds
+     * a few words and wraps onto following lines rather than running off the screen.
+     */
+    private static int maxFont() {
+        return Math.max(MIN_FONT_CAP, Display.getInstance().getDisplayWidth() / 6);
+    }
+
+    /** Applies a clamped size and reflows the layout so the text wraps instead of being clipped. */
+    private void setFontSize(int size) {
+        int clamped = Math.max(MIN_FONT, Math.min(maxFont(), size));
+        if (clamped == fontSize) return;
+        fontSize = clamped;
+        for (Resizable label : hebrewLabels) label.applyFontSize(fontSize);
+        for (InstructionDropdown d : englishComponents) d.applyFontSize(fontSize);
+        Form current = Display.getInstance().getCurrent();
+        if (current != null) current.revalidate();
+    }
+
+    private void saveFontSize() {
+        Storage.getInstance().writeObject(FONT_KEY, fontSize);
+    }
+
+    /**
+     * Pinch anywhere on the screen resizes the text. Codename One reports a pinch only to
+     * the component under the first finger, so it is intercepted here at the Form level.
+     */
+    private final class PinchZoomForm extends Form {
+        private double startDistance = -1;
+        private int startFontSize;
+
+        PinchZoomForm(String title) { super(title, BoxLayout.y()); }
+
+        @Override
+        public void pointerDragged(int[] x, int[] y) {
+            if (x.length < 2) {
+                endPinch();
+                super.pointerDragged(x, y);
+                return;
+            }
+            double dx = x[1] - x[0];
+            double dy = y[1] - y[0];
+            double distance = Math.sqrt(dx * dx + dy * dy);
+            if (distance <= 0) return;
+            if (startDistance < 0) {
+                // The scale is measured from where the fingers started, against the size
+                // at that moment, so the text tracks the fingers smoothly in both directions.
+                startDistance = distance;
+                startFontSize = fontSize;
+                return;
+            }
+            setFontSize((int) Math.round(startFontSize * distance / startDistance));
+        }
+
+        /**
+         * Trackpad / native magnify gestures (including the desktop simulator) don't arrive as two
+         * pointers; Codename One delivers them here instead, walking up from the component under
+         * the cursor. Each call is a complete small step, so it scales the current size.
+         */
+        @Override
+        protected boolean pinch(float scale) {
+            if (startDistance >= 0 || scale <= 0) return startDistance >= 0; // a touch pinch is in progress
+            int target = (int) Math.round(fontSize * scale);
+            if (target == fontSize && scale != 1f) target += scale > 1 ? 1 : -1;
+            setFontSize(target);
+            saveFontSize();
+            return true;
+        }
+
+        @Override
+        public void pointerReleased(int x, int y) {
+            endPinch();
+            super.pointerReleased(x, y);
+        }
+
+        private void endPinch() {
+            if (startDistance < 0) return;
+            startDistance = -1;
+            saveFontSize();
+        }
+    }
+
+    /** Loads the bundled content JSON (layout: prayers[].sections[].lines[]). */
+    private Map<String, Object> loadContent() {
+        // Codename One flattens resources on device builds, so the file lives at the resources root.
+        try (InputStream input = Display.getInstance().getResourceAsStream(getClass(), "/magen-abraham.json")) {
+            if (input == null) return null;
+            Reader reader = new InputStreamReader(input, "UTF-8");
+            return new JSONParser().parseJSON(reader);
+        } catch (Exception e) {
+            com.codename1.io.Log.e(e);
+            return null;
+        }
+    }
+
+    private static List<?> asList(Object value) {
+        return value instanceof List ? (List<?>) value : null;
+    }
+
+    private static String asString(Object value) {
+        return value instanceof String ? (String) value : null;
+    }
+
+    // First argument is the font's PostScript name (required by iOS); second is the file in src/main/resources.
+    private static final String HEBREW_FONT_NAME = "ToprVilnaDMD-Normal";
+    private static final String HEBREW_FONT_FILE = "ToprVilnaDMD-Normal-v2.0.ttf";
+    private Font hebrewBaseFont;
+
+    /** Loads the bundled Hebrew font once; falls back to the platform font if it can't be loaded. */
+    private Font hebrewFont() {
+        if (hebrewBaseFont == null) {
+            try {
+                hebrewBaseFont = Font.createTrueTypeFont(HEBREW_FONT_NAME, HEBREW_FONT_FILE);
+            } catch (Exception e) {
+                com.codename1.io.Log.e(e);
+            }
+            if (hebrewBaseFont == null) {
+                hebrewBaseFont = Font.createTrueTypeFont("native:MainRegular", "native:MainRegular");
+            }
+        }
+        return hebrewBaseFont;
+    }
+
+    private Font englishBaseFont;
+
+    private Font englishFont() {
+        if (englishBaseFont == null) {
+            englishBaseFont = Font.createTrueTypeFont("native:MainRegular", "native:MainRegular");
+        }
+        return englishBaseFont;
+    }
+
+    /**
+     * An English instruction collapsed behind a ▸ arrow; tapping the arrow opens or
+     * closes it. Text is drawn at the same size as the Hebrew.
+     */
+    private final class InstructionDropdown extends Container {
+        private final Button header = new Button("▸");
+        private final SpanLabel body;
+
+        InstructionDropdown(String text) {
+            super(BoxLayout.y());
+            header.setUIID("Label");
+            header.getAllStyles().setAlignment(Component.LEFT);
+            body = new SpanLabel(text);
+            body.setHidden(true);
+            header.addActionListener(e -> {
+                boolean open = body.isHidden();
+                body.setHidden(!open);
+                header.setText(open ? "▾" : "▸");
+                Form f = getComponentForm();
+                if (f != null) f.animateLayout(150);
+            });
+            addAll(header, body);
+            applyFontSize(fontSize);
+        }
+
+        public void applyFontSize(int size) {
+            Font font = englishFont();
+            if (font == null) return;
+            Font sized = font.derive(size, Font.STYLE_PLAIN);
+            header.getAllStyles().setFont(sized);
+            body.getTextAllStyles().setFont(sized);
+            header.setShouldCalcPreferredSize(true);
+            body.getTextComponent().setShouldCalcPreferredSize(true);
+            body.setShouldCalcPreferredSize(true);
+            repaint();
+        }
+    }
+
+    /** A SpanLabel (not a Label) so long lines wrap at the screen edge instead of running off. */
+    private final class PlaceholderLabel extends SpanLabel implements Resizable {
+        PlaceholderLabel(String text) { super(text); applyFontSize(fontSize); }
+
+        public void applyFontSize(int size) {
+            Font font = hebrewFont();
+            if (font != null) {
+                getTextAllStyles().setFont(font.derive(size, Font.STYLE_PLAIN));
+                // Re-measure so the text re-wraps to the screen width at the new size.
+                getTextComponent().setShouldCalcPreferredSize(true);
+                setShouldCalcPreferredSize(true);
+                repaint();
+            }
+        }
+    }
+}
