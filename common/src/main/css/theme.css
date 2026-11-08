@@ -2,6 +2,24 @@
     includeNativeBool: true;
 }
 
+/* Side drawer: explicit colours so the native (possibly dark) theme can't give black-on-black. */
+SideNavigationPanel {
+    background-color: #ffffff;
+    border: none;
+}
+
+SideCommand {
+    color: #222222;
+    background-color: #ffffff;
+    border: none;
+    padding: 3mm 4mm 3mm 4mm;
+}
+
+SideCommand.pressed {
+    color: #222222;
+    background-color: #ffe3cc;
+}
+
 SmallLabel {
     font-size: 3mm;
     color: #555555;
