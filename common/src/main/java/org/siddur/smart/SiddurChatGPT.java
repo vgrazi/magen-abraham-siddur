@@ -14,16 +14,19 @@ import com.codename1.ui.Font;
 import com.codename1.ui.Form;
 import com.codename1.ui.Component;
 import com.codename1.ui.Label;
+import com.codename1.ui.Toolbar;
 import com.codename1.ui.layouts.BorderLayout;
 import com.codename1.ui.layouts.BoxLayout;
 import com.codename1.ui.layouts.FlowLayout;
 import com.codename1.ui.plaf.Style;
+import com.codename1.ui.plaf.UIManager;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.Reader;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.TimeZone;
 
 /**
  * Shows the prayer content that applies on the current Hebrew day (see {@link DayConditions}
@@ -56,7 +59,7 @@ public class SiddurChatGPT extends Lifecycle {
     private Map<String, Object> contentRoot;
     /** The prayer text: one child per line or instruction dropdown. */
     private Container content;
-    /** Scrolls {@link #content}; text is resized only where this is showing (see {@link #resizeVisible}). */
+    /** Scrolls {@link #content}; resized near what is showing first (see {@link #resizeVisible}, {@link #catchUp}). */
     private Scroller scroller;
     private HalachicDay currentDay;
     private Simulator simulator;
@@ -65,6 +68,18 @@ public class SiddurChatGPT extends Lifecycle {
     private volatile double latitude = DEFAULT_LATITUDE;
     private volatile double longitude = DEFAULT_LONGITUDE;
     private volatile String locationSource = "default — " + DEFAULT_LOCATION_NAME;
+
+    /**
+     * The prayer services in the side drawer. A prayer or section in the JSON can carry
+     * {@code "services": ["shacharit", "mincha"]} (or a single string) to appear only in those
+     * services; content without the tag appears in all of them.
+     */
+    private static final String SHACHARIT = "shacharit", MINCHA = "mincha", ARBIT = "arbit";
+    private static final String[] SERVICE_IDS = {SHACHARIT, MINCHA, ARBIT};
+    private static final String[] SERVICE_NAMES = {"Shacharit", "Mincha", "Arbit"};
+    /** The service on screen; null until picked from the time of day (see {@link #serviceForNow}). */
+    private String service;
+    private Form mainForm;
 
     @Override
     public void runApp() {
@@ -78,21 +93,39 @@ public class SiddurChatGPT extends Lifecycle {
 
         content = new Container(BoxLayout.y());
         // The text scrolls in its own container rather than the form's content pane, because
-        // resizeVisible() needs to set the scroll position, which Codename One only allows from
+        // reflowKeepingTop() needs to set the scroll position, which Codename One only allows from
         // inside the scrolling component.
         scroller = new Scroller();
         scroller.add(content);
-        scroller.addScrollListener((x, y, oldX, oldY) -> resizeVisible());
+        // Only noted here: resizing waits until the text is still (see SCROLL_SETTLE_MS).
+        scroller.addScrollListener((x, y, oldX, oldY) -> {
+            if (!adjustingLayout) lastScrollMillis = System.currentTimeMillis();
+        });
         form.add(BorderLayout.CENTER, scroller);
 
         contentRoot = loadContent();
         simulator = new Simulator();
+        mainForm = form;
+        for (int i = 0; i < SERVICE_IDS.length; i++) {
+            final String id = SERVICE_IDS[i];
+            form.getToolbar().addCommandToSideMenu(SERVICE_NAMES[i], null, evt -> selectService(id));
+        }
+        form.getToolbar().addCommandToSideMenu("Zmanim", null, evt -> showZmanim());
         form.getToolbar().addCommandToOverflowMenu("Simulator", null,
-                evt -> simulator.show(form, () -> applyDay(true)));
+                evt -> simulator.show(form, () -> {
+                    service = null; // re-pick for the simulated time
+                    applyDay(true);
+                }));
         form.getToolbar().addCommandToOverflowMenu("Bad-dream prayer: show / hide", null, evt -> {
             badDream = !badDream;
             applyDay(true);
         });
+        // Created here, not in a field initializer, so Codename One is fully started first.
+        doNotDisturb = new DoNotDisturb();
+        if (doNotDisturb.isSupported()) {
+            form.getToolbar().addCommandToOverflowMenu("Do Not Disturb access", null,
+                    evt -> doNotDisturb.openSettings());
+        }
 
         form.show();
         refreshDay(true);
@@ -100,11 +133,31 @@ public class SiddurChatGPT extends Lifecycle {
         UITimer.timer(60000, true, form, () -> refreshDay(false));
     }
 
+    /** Silences notifications while the app is in the foreground (Android only). */
+    private DoNotDisturb doNotDisturb;
+
     @Override
     public void start() {
         boolean resuming = getCurrentForm() != null;
         super.start();
-        if (resuming) refreshDay(true);
+        if (resuming) {
+            service = null; // coming back later: pick the service for the new time of day
+            refreshDay(true);
+        }
+        // Also covers coming back from the settings screen: access is now granted, so it turns on.
+        if (doNotDisturb != null) doNotDisturb.turnOn();
+    }
+
+    @Override
+    public void stop() {
+        if (doNotDisturb != null) doNotDisturb.restore();
+        super.stop();
+    }
+
+    @Override
+    public void destroy() {
+        if (doNotDisturb != null) doNotDisturb.restore();
+        super.destroy();
     }
 
     /**
@@ -130,6 +183,12 @@ public class SiddurChatGPT extends Lifecycle {
         boolean newDate = currentDay == null || currentDay.date.fixed != day.date.fixed;
         // Some wording changes at midday (e.g. Mashiv HaRuach on Shemini Aseret), so rebuild then too.
         boolean dayChanged = force || newDate || currentDay.beforeMidday != day.beforeMidday;
+        if (service == null) {
+            // Picked once (at launch / resume), not on every tick, so the text doesn't switch mid-prayer.
+            String picked = serviceForNow();
+            dayChanged |= !picked.equals(shownService);
+            setService(picked);
+        }
         if (newDate) badDream = false; // a personal, same-day condition
         currentDay = day;
         DayConditions conditions = DayConditions.forDay(day);
@@ -148,8 +207,92 @@ public class SiddurChatGPT extends Lifecycle {
         com.codename1.io.Log.p("Hebrew day: " + status);
         content.removeAll();
         addContent(content, contentRoot, conditions);
+        boolean newService = !service.equals(shownService);
+        shownService = service;
         Form form = content.getComponentForm();
         if (form != null) form.revalidate();
+        // A different service starts at the top; a same-service rebuild (e.g. at sunset) keeps the place.
+        if (newService) scroller.scrollTo(0);
+    }
+
+    /** The service whose content is currently laid out. */
+    private String shownService;
+
+    /** Switches to a service chosen from the drawer. */
+    private void selectService(String id) {
+        boolean changed = !id.equals(shownService);
+        setService(id);
+        if (changed) applyDay(true);
+    }
+
+    private void setService(String id) {
+        service = id;
+        if (mainForm != null) mainForm.setTitle(serviceName(id));
+    }
+
+    private static String serviceName(String id) {
+        for (int i = 0; i < SERVICE_IDS.length; i++) {
+            if (SERVICE_IDS[i].equals(id)) return SERVICE_NAMES[i];
+        }
+        return id;
+    }
+
+    /** Arbit from shkia until alot, Shacharit until hatzot, then Mincha. */
+    private String serviceForNow() {
+        long now = nowMillis();
+        Zmanim z = zmanimFor(now);
+        if (z.hatzotGra < 0) return SHACHARIT; // sun does not rise and set today (polar regions)
+        if (now >= z.shkia || now < z.alot) return ARBIT;
+        return now < z.hatzotGra ? SHACHARIT : MINCHA;
+    }
+
+    private long nowMillis() {
+        return simulator.isEnabled() ? simulator.millis() : System.currentTimeMillis();
+    }
+
+    private Zmanim zmanimFor(long now) {
+        return simulator.isEnabled()
+                ? Zmanim.compute(now, simulator.latitude(), simulator.longitude(), simulator.timeZone())
+                : Zmanim.compute(now, latitude, longitude, TimeZone.getDefault());
+    }
+
+    /** Shows today's zmanim for the current (or simulated) location. */
+    private void showZmanim() {
+        long now = nowMillis();
+        Zmanim z = zmanimFor(now);
+        TimeZone zone = simulator.isEnabled() ? simulator.timeZone() : TimeZone.getDefault();
+
+        Form form = new Form("Zmanim", BoxLayout.y());
+        form.setScrollableY(true);
+        paintTitleBar(form);
+        fillBackground(form, PAGE_COLOR);
+        fillBackground(form.getContentPane(), PAGE_COLOR);
+
+        Label date = new Label(z.date.dayName() + ", " + z.date);
+        date.getAllStyles().setMarginBottom(1);
+        form.add(date);
+        Label place = new Label(simulator.isEnabled() ? "Simulated: " + simulator.describe() : locationSource);
+        place.getAllStyles().setFont(englishFont().derive(Math.max(MIN_INSTRUCTION_FONT, fontSize / 2),
+                Font.STYLE_PLAIN));
+        form.add(place);
+
+        Font rowFont = englishFont().derive(Math.max(MIN_FONT, Math.round(fontSize * 0.6f)), Font.STYLE_PLAIN);
+        for (Zmanim.Zman zman : z.times) {
+            Label name = new Label(zman.name);
+            Label time = new Label(Zmanim.formatTime(zman.millis, zone));
+            name.getAllStyles().setFont(rowFont);
+            time.getAllStyles().setFont(rowFont);
+            Container row = BorderLayout.center(name).add(BorderLayout.EAST, time);
+            row.getAllStyles().setPadding(2, 2, 2, 2);
+            form.add(row);
+        }
+        SpanLabel note = new SpanLabel("Zman hour = (shkia - netz) / 10. Alot is one zman hour before netz; "
+                + "tzet is 40 minutes after shkia. M\"A counts from alot to tzet, Gra from netz to shkia. "
+                + "Sunrise and sunset are accurate to about a minute.");
+        form.add(note);
+
+        form.getToolbar().setBackCommand("", Toolbar.BackCommandPolicy.AS_ARROW, evt -> mainForm.showBack());
+        form.show();
     }
 
     /** Device location if available, else the last one we saw, else {@link #DEFAULT_LOCATION_NAME}. */
@@ -230,7 +373,7 @@ public class SiddurChatGPT extends Lifecycle {
         for (Object p : prayers) {
             if (!(p instanceof Map)) continue;
             Map<?, ?> prayer = (Map<?, ?>) p;
-            if (!conditions.shouldShow(prayer.get("conditional"))) continue;
+            if (!inService(prayer.get("services")) || !conditions.shouldShow(prayer.get("conditional"))) continue;
             addEnglish(target, asString(prayer.get("instruction")));
 
             List<?> sections = asList(prayer.get("sections"));
@@ -238,7 +381,9 @@ public class SiddurChatGPT extends Lifecycle {
             for (Object s : sections) {
                 if (!(s instanceof Map)) continue;
                 Map<?, ?> section = (Map<?, ?>) s;
-                if (!conditions.shouldShow(section.get("conditional"))) continue;
+                if (!inService(section.get("services")) || !conditions.shouldShow(section.get("conditional"))) {
+                    continue;
+                }
                 addEnglish(target, asString(section.get("instruction")));
 
                 List<?> lines = asList(section.get("lines"));
@@ -257,6 +402,24 @@ public class SiddurChatGPT extends Lifecycle {
                 }
             }
         }
+        if (target.getComponentCount() == 0) {
+            target.add(hebrewLabel("[PLACEHOLDER: no " + serviceName(service) + " content yet]"));
+        }
+    }
+
+    /**
+     * Whether content tagged with {@code "services"} (a service id or list of ids) belongs in the
+     * service on screen. Untagged content belongs in every service.
+     */
+    private boolean inService(Object services) {
+        if (services == null) return true;
+        if (services instanceof String) return ((String) services).equalsIgnoreCase(service);
+        List<?> list = asList(services);
+        if (list == null) return true;
+        for (Object s : list) {
+            if (s instanceof String && ((String) s).equalsIgnoreCase(service)) return true;
+        }
+        return false;
     }
 
     /**
@@ -395,12 +558,13 @@ public class SiddurChatGPT extends Lifecycle {
         return Math.max(MIN_FONT, Math.min(maxFont(), size));
     }
 
-    /** Sets a clamped size and resizes the text on screen to it. */
+    /** Sets a clamped size and resizes the text on screen to it; {@link #catchUp} does the rest. */
     private void setFontSize(int size) {
         int clamped = clampFont(size);
         if (clamped == fontSize) return;
         fontSize = clamped;
         resizeVisible();
+        scheduleCatchUp(0);
     }
 
     /**
@@ -408,59 +572,143 @@ public class SiddurChatGPT extends Lifecycle {
      * resized, so lines scrolled in a little way are already at the new size.
      */
     private static final float OFFSCREEN_MARGIN = 0.25f;
-    /** Guards against re-entry: restoring the scroll position fires the scroll listener. */
-    private boolean resizingVisible;
+    /** Set while we move the scroll position ourselves, so the scroll listener ignores it. */
+    private boolean adjustingLayout;
 
     /**
      * Brings the text on screen (plus {@link #OFFSCREEN_MARGIN}) to {@link #fontSize} and reflows.
      * Re-wrapping every line of the prayer on each pinch step is what made resizing slow, so text
-     * further away keeps its old size until it is scrolled near the screen; the scroll listener
-     * calls this again then.
-     *
-     * <p>The line at the top of the screen is held in place, so lines above it changing height
-     * (when scrolling up into stale text, or within the margin) don't make the text jump.
+     * further away is left to {@link #catchUp}.
      */
     private void resizeVisible() {
-        Form form = content.getComponentForm();
-        if (form == null || resizingVisible) return;
-        resizingVisible = true;
-        try {
-            // Shrinking text pulls more lines onto the screen, so repeat until none in view are stale.
-            for (int pass = 0; pass < 5; pass++) {
-                int top = scroller.getScrollY();
-                int height = scroller.getHeight();
-                int margin = Math.round(height * OFFSCREEN_MARGIN);
-                int from = top - margin;
-                int to = top + height + margin;
-
-                Component anchor = null;
-                int anchorOffset = 0;
-                boolean resized = false;
-                for (int i = 0; i < content.getComponentCount(); i++) {
-                    Component c = content.getComponentAt(i);
-                    int y = content.getY() + c.getY();
-                    int bottom = y + c.getHeight();
-                    if (anchor == null && bottom > top) {
-                        anchor = c;
-                        anchorOffset = y - top;
-                    }
-                    if (y > to) break;
-                    if (bottom < from || !(c instanceof Resizable)) continue;
-                    Resizable r = (Resizable) c;
-                    if (r.appliedSize() == fontSize) continue;
-                    r.applyFontSize(fontSize);
-                    resized = true;
-                }
-                if (!resized) break;
-                form.revalidate();
-                if (anchor != null) scroller.scrollTo(content.getY() + anchor.getY() - anchorOffset);
-            }
-        } finally {
-            resizingVisible = false;
+        // Shrinking text pulls more lines onto the screen, so repeat until none in view are stale.
+        for (int pass = 0; pass < 5; pass++) {
+            List<Resizable> stale = staleNearScreen();
+            if (stale.isEmpty()) return;
+            reflowKeepingTop(stale);
         }
     }
 
-    /** The scrolling area holding the text; exists so {@link #resizeVisible} can set the scroll position. */
+    /** Text on screen or within {@link #OFFSCREEN_MARGIN} of it that isn't at {@link #fontSize}. */
+    private List<Resizable> staleNearScreen() {
+        List<Resizable> stale = new ArrayList<>();
+        int top = scroller.getScrollY();
+        int height = scroller.getHeight();
+        int margin = Math.round(height * OFFSCREEN_MARGIN);
+        int from = top - margin;
+        int to = top + height + margin;
+        for (int i = 0; i < content.getComponentCount(); i++) {
+            Component c = content.getComponentAt(i);
+            int y = content.getY() + c.getY();
+            if (y > to) break;
+            if (y + c.getHeight() >= from) addIfStale(stale, c);
+        }
+        return stale;
+    }
+
+    private void addIfStale(List<Resizable> list, Component c) {
+        if (c instanceof Resizable && ((Resizable) c).appliedSize() != fontSize) list.add((Resizable) c);
+    }
+
+    /**
+     * Applies {@link #fontSize} to {@code items} and reflows. The line at the top of the screen is
+     * held in place, so lines above it changing height don't make the text jump.
+     */
+    private void reflowKeepingTop(List<Resizable> items) {
+        Form form = content.getComponentForm();
+        if (form == null || items.isEmpty()) return;
+        adjustingLayout = true;
+        try {
+            int top = scroller.getScrollY();
+            Component anchor = null;
+            int anchorOffset = 0;
+            for (int i = 0; i < content.getComponentCount(); i++) {
+                Component c = content.getComponentAt(i);
+                int y = content.getY() + c.getY();
+                if (y + c.getHeight() > top) {
+                    anchor = c;
+                    anchorOffset = y - top;
+                    break;
+                }
+            }
+            for (Resizable r : items) r.applyFontSize(fontSize);
+            form.revalidate();
+            if (anchor != null) scroller.scrollTo(content.getY() + anchor.getY() - anchorOffset);
+        } finally {
+            adjustingLayout = false;
+        }
+    }
+
+    /**
+     * Resizing is never done while the text is moving. Re-wrapping a paragraph mid-scroll costs a
+     * dropped frame, and during a fling Codename One sets the scroll position from its own motion
+     * every frame, which undoes the correction in {@link #reflowKeepingTop} and makes the text jump.
+     * Text must have been still this long before {@link #catchUp} resumes.
+     */
+    private static final int SCROLL_SETTLE_MS = 200;
+    /** Pause between {@link #catchUp} batches, so the app stays responsive. */
+    private static final int CATCH_UP_INTERVAL_MS = 30;
+    private long lastScrollMillis;
+    private boolean catchUpScheduled;
+    /** Components resized per {@link #catchUp} step; adjusted to keep each step under a frame or so. */
+    private int catchUpBatch = 2;
+
+    private void scheduleCatchUp(int delayMs) {
+        Form form = content.getComponentForm();
+        if (catchUpScheduled || form == null) return;
+        catchUpScheduled = true;
+        UITimer.timer(Math.max(1, delayMs), false, form, this::catchUp);
+    }
+
+    /**
+     * After a pinch, brings the rest of the text to the new size a few components at a time,
+     * nearest the screen first, while the text is still. Usually done within a second or two,
+     * before the reader scrolls far.
+     */
+    private void catchUp() {
+        catchUpScheduled = false;
+        Form form = content.getComponentForm();
+        if (form == null) return;
+        if (form instanceof PinchZoomForm && ((PinchZoomForm) form).isPinching()) {
+            scheduleCatchUp(CATCH_UP_INTERVAL_MS); // the size is still changing
+            return;
+        }
+        long sinceScroll = System.currentTimeMillis() - lastScrollMillis;
+        if (sinceScroll < SCROLL_SETTLE_MS) {
+            scheduleCatchUp((int) (SCROLL_SETTLE_MS - sinceScroll));
+            return;
+        }
+        long started = System.currentTimeMillis();
+        resizeVisible(); // text scrolled into view at the old size goes first
+        List<Resizable> batch = nearestStale(catchUpBatch);
+        if (batch.isEmpty()) return;
+        reflowKeepingTop(batch);
+        long took = System.currentTimeMillis() - started;
+        if (took < 8 && catchUpBatch < 32) catchUpBatch *= 2;
+        else if (took > 20 && catchUpBatch > 1) catchUpBatch /= 2;
+        scheduleCatchUp(CATCH_UP_INTERVAL_MS);
+    }
+
+    /** Up to {@code max} components not at {@link #fontSize}, working outwards from the top of the screen. */
+    private List<Resizable> nearestStale(int max) {
+        List<Resizable> found = new ArrayList<>();
+        int count = content.getComponentCount();
+        int top = scroller.getScrollY();
+        int start = 0;
+        while (start < count) {
+            Component c = content.getComponentAt(start);
+            if (content.getY() + c.getY() + c.getHeight() > top) break;
+            start++;
+        }
+        for (int below = start, above = start - 1; found.size() < max && (below < count || above >= 0);
+                below++, above--) {
+            if (below < count) addIfStale(found, content.getComponentAt(below));
+            if (above >= 0 && found.size() < max) addIfStale(found, content.getComponentAt(above));
+        }
+        return found;
+    }
+
+    /** The scrolling area holding the text; exists so {@link #reflowKeepingTop} can set the scroll position. */
     private static final class Scroller extends Container {
         Scroller() {
             super(BoxLayout.y());
@@ -486,6 +734,16 @@ public class SiddurChatGPT extends Lifecycle {
     private static final int RESIZE_INTERVAL_MS = 50;
 
     /**
+     * A pull to the right that starts in the left 1/EDGE_SWIPE_FRACTION of the screen opens the
+     * drawer. Codename One's own edge swipe (which drags the drawer out under the finger) only
+     * covers the outermost tenth, and on Android with gesture navigation the very edge is taken by
+     * the system's Back swipe, so on its own that strip is hard to hit.
+     */
+    private static final int EDGE_SWIPE_FRACTION = 4;
+    /** How far, in millimetres, the finger must move right (and mostly sideways) to open the drawer. */
+    private static final int EDGE_SWIPE_MM = 6;
+
+    /**
      * Pinch anywhere on the screen resizes the text. Codename One reports a pinch only to
      * the component under the first finger, so it is intercepted here at the Form level.
      */
@@ -501,13 +759,49 @@ public class SiddurChatGPT extends Lifecycle {
             setScrollable(false); // the Scroller inside does the scrolling
         }
 
+        /** Where a press that might be a pull from the left edge started; -1 when there isn't one. */
+        private int edgeStartX = -1;
+        private int edgeStartY;
+
+        @Override
+        public void pointerPressed(int x, int y) {
+            int width = Display.getInstance().getDisplayWidth();
+            // The outermost strip is left to Codename One's own edge swipe (see EDGE_SWIPE_FRACTION).
+            int builtIn = width / UIManager.getInstance().getThemeConstant("sideSwipeSensitiveInt", 10);
+            boolean inZone = x >= builtIn && x < width / EDGE_SWIPE_FRACTION;
+            edgeStartX = inZone && !getToolbar().isSideMenuShowing() ? x : -1;
+            edgeStartY = y;
+            super.pointerPressed(x, y);
+        }
+
+        /**
+         * Opens the drawer for a pull to the right that started near the left edge. Returns true if
+         * it did, so the drag isn't also passed on (it would scroll the text).
+         */
+        private boolean pulledFromEdge(int x, int y) {
+            if (edgeStartX < 0) return false;
+            int dx = x - edgeStartX;
+            int dy = Math.abs(y - edgeStartY);
+            int distance = Display.getInstance().convertToPixels(EDGE_SWIPE_MM);
+            if (dy > distance || dx < -distance) {
+                edgeStartX = -1; // a scroll, or a pull the other way
+                return false;
+            }
+            if (dx < distance || dx < 2 * dy) return false;
+            edgeStartX = -1;
+            getToolbar().openSideMenu();
+            return true;
+        }
+
         @Override
         public void pointerDragged(int[] x, int[] y) {
             if (x.length < 2) {
                 endPinch();
+                if (pulledFromEdge(x[0], y[0])) return;
                 super.pointerDragged(x, y);
                 return;
             }
+            edgeStartX = -1; // two fingers: a pinch, not a pull
             double dx = x[1] - x[0];
             double dy = y[1] - y[0];
             double distance = Math.sqrt(dx * dx + dy * dy);
@@ -539,6 +833,7 @@ public class SiddurChatGPT extends Lifecycle {
 
         @Override
         public void pointerReleased(int x, int y) {
+            edgeStartX = -1;
             endPinch();
             super.pointerReleased(x, y);
         }
@@ -547,6 +842,10 @@ public class SiddurChatGPT extends Lifecycle {
             if (startDistance < 0) return;
             startDistance = -1;
             flushFontSize();
+        }
+
+        boolean isPinching() {
+            return startDistance >= 0;
         }
 
         /** The latest size asked for, including one not yet laid out. */

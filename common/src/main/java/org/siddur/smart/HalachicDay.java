@@ -78,10 +78,25 @@ public final class HalachicDay {
      * Returns -1 when the sun does not set that day.
      */
     static long sunsetMillis(long fixedDay, long localMidnight, double latitude, double longitude) {
+        return sunEventMillis(fixedDay, localMidnight, latitude, longitude, SUNSET_ZENITH, false);
+    }
+
+    /** Sunrise for a civil date; -1 when the sun does not rise that day. */
+    static long sunriseMillis(long fixedDay, long localMidnight, double latitude, double longitude) {
+        return sunEventMillis(fixedDay, localMidnight, latitude, longitude, SUNSET_ZENITH, true);
+    }
+
+    /**
+     * When the sun's centre crosses {@code zenith} degrees from straight overhead, in the morning
+     * ({@code rising}) or the evening, on a civil date. 90.833 is sunrise/sunset; larger values are
+     * below the horizon (e.g. 106.1 for dawn at 16.1°). Returns -1 if the sun never gets there.
+     */
+    static long sunEventMillis(long fixedDay, long localMidnight, double latitude, double longitude,
+                               double zenith, boolean rising) {
         long jan1 = HebrewDate.fixedFromGregorian(gregorianYear(fixedDay), 1, 1);
         int dayOfYear = (int) (fixedDay - jan1) + 1;
         double lngHour = longitude / 15.0;
-        double t = dayOfYear + ((18 - lngHour) / 24.0);
+        double t = dayOfYear + (((rising ? 6 : 18) - lngHour) / 24.0);
 
         double meanAnomaly = 0.9856 * t - 3.289;
         double trueLong = normalize(meanAnomaly + 1.916 * sinDeg(meanAnomaly)
@@ -92,21 +107,22 @@ public final class HalachicDay {
 
         double sinDec = 0.39782 * sinDeg(trueLong);
         double cosDec = Math.cos(MathUtil.asin(sinDec));
-        double cosH = (Math.cos(Math.toRadians(SUNSET_ZENITH)) - sinDec * sinDeg(latitude))
+        double cosH = (Math.cos(Math.toRadians(zenith)) - sinDec * sinDeg(latitude))
                 / (cosDec * Math.cos(Math.toRadians(latitude)));
         if (cosH > 1 || cosH < -1) return -1;
 
-        double hourAngle = Math.toDegrees(MathUtil.acos(cosH)) / 15.0;
+        double angle = Math.toDegrees(MathUtil.acos(cosH));
+        double hourAngle = (rising ? 360 - angle : angle) / 15.0;
         double localMeanTime = hourAngle + ra - 0.06571 * t - 6.622;
         double ut = normalize(localMeanTime - lngHour, 24);
 
         long utcMidnight = (fixedDay - UNIX_EPOCH_FIXED) * DAY;
-        long sunset = utcMidnight + (long) (ut * HOUR);
-        // ut is only known modulo 24h; pick the instant that falls in the local afternoon/evening.
-        long expected = localMidnight + 18 * HOUR;
-        while (sunset < expected - 12 * HOUR) sunset += DAY;
-        while (sunset > expected + 12 * HOUR) sunset -= DAY;
-        return sunset;
+        long event = utcMidnight + (long) (ut * HOUR);
+        // ut is only known modulo 24h; pick the instant that falls in the local morning or evening.
+        long expected = localMidnight + (rising ? 6 : 18) * HOUR;
+        while (event < expected - 12 * HOUR) event += DAY;
+        while (event > expected + 12 * HOUR) event -= DAY;
+        return event;
     }
 
     private static int gregorianYear(long fixedDay) {
