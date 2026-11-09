@@ -286,9 +286,7 @@ public class SiddurChatGPT extends Lifecycle {
             row.getAllStyles().setPadding(2, 2, 2, 2);
             form.add(row);
         }
-        SpanLabel note = new SpanLabel("Zman hour = (shkia - netz) / 10. Alot is one zman hour before netz; "
-                + "tzet is 40 minutes after shkia. M\"A counts from alot to tzet, Gra from netz to shkia. "
-                + "Sunrise and sunset are accurate to about a minute.");
+        SpanLabel note = new SpanLabel("Sunrise and sunset are accurate to about a minute.");
         form.add(note);
 
         form.getToolbar().setBackCommand("", Toolbar.BackCommandPolicy.AS_ARROW, evt -> mainForm.showBack());
