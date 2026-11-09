@@ -83,8 +83,17 @@ public final class Zmanim {
     public static Zmanim compute(long nowMillis, double latitude, double longitude, TimeZone zone) {
         Calendar cal = Calendar.getInstance(zone);
         cal.setTime(new Date(nowMillis));
-        long fixed = HebrewDate.fixedFromGregorian(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1,
-                cal.get(Calendar.DAY_OF_MONTH));
+        return compute(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH),
+                latitude, longitude, zone);
+    }
+
+    /** Zmanim for the civil date {@code year}-{@code month}-{@code day} (month 1-12) in {@code zone}. */
+    public static Zmanim compute(int year, int month, int day, double latitude, double longitude, TimeZone zone) {
+        long fixed = HebrewDate.fixedFromGregorian(year, month, day);
+        Calendar cal = Calendar.getInstance(zone);
+        cal.set(Calendar.YEAR, year);
+        cal.set(Calendar.MONTH, month - 1);
+        cal.set(Calendar.DAY_OF_MONTH, day);
         cal.set(Calendar.HOUR_OF_DAY, 0);
         cal.set(Calendar.MINUTE, 0);
         cal.set(Calendar.SECOND, 0);
