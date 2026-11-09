@@ -18,12 +18,16 @@ import com.codename1.ui.Toolbar;
 import com.codename1.ui.layouts.BorderLayout;
 import com.codename1.ui.layouts.BoxLayout;
 import com.codename1.ui.layouts.FlowLayout;
+import com.codename1.ui.spinner.Picker;
+import com.codename1.l10n.SimpleDateFormat;
 import com.codename1.ui.plaf.Style;
 import com.codename1.ui.plaf.UIManager;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.Reader;
 import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.TimeZone;
@@ -46,8 +50,8 @@ public class SiddurChatGPT extends Lifecycle {
     private static final double DEFAULT_LONGITUDE = -73.96;
 
     private int fontSize;
-    /** Colour of words changed by a substitution. */
-    private static final int SUBSTITUTED_COLOR = 0xcc0000;
+    /** Colour of Hebrew that is included or changed because of the date (conditionals and substitutions). */
+    private static final int HIGHLIGHT_COLOR = 0xcc0000;
     /** Pumpkin orange, behind the title bar. */
     private static final int TITLE_BAR_COLOR = 0xff7518;
     /**
@@ -102,6 +106,7 @@ public class SiddurChatGPT extends Lifecycle {
             if (!adjustingLayout) lastScrollMillis = System.currentTimeMillis();
         });
         form.add(BorderLayout.CENTER, scroller);
+        form.add(BorderLayout.NORTH, buildDateBar());
 
         contentRoot = loadContent();
         simulator = new Simulator();
@@ -142,6 +147,7 @@ public class SiddurChatGPT extends Lifecycle {
         super.start();
         if (resuming) {
             service = null; // coming back later: pick the service for the new time of day
+            viewDate = null; // and for the real date, so a date picked earlier isn't left showing
             refreshDay(true);
         }
         // Also covers coming back from the settings screen: access is now granted, so it turns on.
@@ -179,7 +185,8 @@ public class SiddurChatGPT extends Lifecycle {
         HalachicDay day = simulator.isEnabled()
                 ? HalachicDay.resolve(simulator.millis(), simulator.latitude(), simulator.longitude(),
                         simulator.timeZone())
-                : HalachicDay.resolve(System.currentTimeMillis(), latitude, longitude);
+                : HalachicDay.resolve(nowMillis(), latitude, longitude);
+        updateDateBar(day);
         boolean newDate = currentDay == null || currentDay.date.fixed != day.date.fixed;
         // Some wording changes at midday (e.g. Mashiv HaRuach on Shemini Aseret), so rebuild then too.
         boolean dayChanged = force || newDate || currentDay.beforeMidday != day.beforeMidday;
@@ -246,8 +253,92 @@ public class SiddurChatGPT extends Lifecycle {
         return now < z.hatzotGra ? SHACHARIT : MINCHA;
     }
 
+    /**
+     * The moment the app treats as now: the simulator's, else the real time — moved to
+     * {@link #viewDate} if one is picked, keeping the time of day so sunset and the service still apply.
+     */
     private long nowMillis() {
-        return simulator.isEnabled() ? simulator.millis() : System.currentTimeMillis();
+        if (simulator.isEnabled()) return simulator.millis();
+        long now = System.currentTimeMillis();
+        if (viewDate == null) return now;
+        Calendar cal = Calendar.getInstance();
+        cal.setTime(new Date(now));
+        cal.set(Calendar.YEAR, viewDate[0]);
+        cal.set(Calendar.MONTH, viewDate[1] - 1);
+        cal.set(Calendar.DAY_OF_MONTH, viewDate[2]);
+        return cal.getTime().getTime();
+    }
+
+    /** Civil date picked in the date bar ({year, month 1-12, day}); null for today. */
+    private int[] viewDate;
+    private Picker datePicker;
+    private Label hebrewDateLabel;
+    private Button todayButton;
+
+    /**
+     * The bar above the prayer text: the civil date being shown (tap to pick another), its Hebrew
+     * date, and a Today button that appears when another date is picked.
+     */
+    private Container buildDateBar() {
+        datePicker = new Picker();
+        datePicker.setType(Display.PICKER_TYPE_DATE);
+        datePicker.setFormatter(new SimpleDateFormat("EEE, MMM d, yyyy"));
+        datePicker.addActionListener(evt -> {
+            Calendar c = Calendar.getInstance();
+            c.setTime(datePicker.getDate());
+            showDate(c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH));
+        });
+
+        hebrewDateLabel = new Label();
+        todayButton = new Button("Today");
+        todayButton.setHidden(true);
+        todayButton.addActionListener(evt -> {
+            Calendar c = Calendar.getInstance();
+            showDate(c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH));
+        });
+
+        Container east = new Container(BoxLayout.x());
+        east.addAll(hebrewDateLabel, todayButton);
+        Container bar = BorderLayout.center(datePicker).add(BorderLayout.EAST, east);
+        fillBackground(bar, DATE_BAR_COLOR);
+        return bar;
+    }
+
+    /** Light grey behind the date bar, to set it apart from the prayer text. */
+    private static final int DATE_BAR_COLOR = 0xf2f2f2;
+
+    /** Shows everything as of the given civil date ({@code month} 1-12). */
+    private void showDate(int year, int month, int day) {
+        if (simulator.isEnabled()) {
+            simulator.setDate(year, month, day);
+        } else {
+            Calendar today = Calendar.getInstance();
+            boolean isToday = today.get(Calendar.YEAR) == year && today.get(Calendar.MONTH) + 1 == month
+                    && today.get(Calendar.DAY_OF_MONTH) == day;
+            viewDate = isToday ? null : new int[]{year, month, day};
+        }
+        applyDay(true);
+    }
+
+    /** Brings the date bar in line with {@code day}: red, with a Today button, when not showing today. */
+    private void updateDateBar(HalachicDay day) {
+        if (datePicker == null) return;
+        TimeZone zone = simulator.isEnabled() ? simulator.timeZone() : TimeZone.getDefault();
+        Calendar shown = Calendar.getInstance(zone);
+        shown.setTime(new Date(nowMillis()));
+        Calendar today = Calendar.getInstance();
+        boolean isToday = shown.get(Calendar.YEAR) == today.get(Calendar.YEAR)
+                && shown.get(Calendar.MONTH) == today.get(Calendar.MONTH)
+                && shown.get(Calendar.DAY_OF_MONTH) == today.get(Calendar.DAY_OF_MONTH);
+
+        datePicker.setDate(noonOn(shown.get(Calendar.YEAR), shown.get(Calendar.MONTH),
+                shown.get(Calendar.DAY_OF_MONTH)));
+        datePicker.getAllStyles().setFgColor(isToday ? TITLE_BAR_COLOR : HIGHLIGHT_COLOR);
+        hebrewDateLabel.setText(day.date + (day.afterSunset ? " (eve)" : ""));
+        if (todayButton.isHidden() == isToday) return;
+        todayButton.setHidden(isToday);
+        Form form = todayButton.getComponentForm();
+        if (form != null) form.revalidate();
     }
 
     private Zmanim zmanimFor(long now) {
@@ -256,11 +347,14 @@ public class SiddurChatGPT extends Lifecycle {
                 : Zmanim.compute(now, latitude, longitude, TimeZone.getDefault());
     }
 
-    /** Shows today's zmanim for the current (or simulated) location. */
+    /**
+     * Shows zmanim for the current (or simulated) location, starting with today; the date at the
+     * top opens a calendar to pick another day.
+     */
     private void showZmanim() {
-        long now = nowMillis();
-        Zmanim z = zmanimFor(now);
-        TimeZone zone = simulator.isEnabled() ? simulator.timeZone() : TimeZone.getDefault();
+        final double lat = simulator.isEnabled() ? simulator.latitude() : latitude;
+        final double lon = simulator.isEnabled() ? simulator.longitude() : longitude;
+        final TimeZone zone = simulator.isEnabled() ? simulator.timeZone() : TimeZone.getDefault();
 
         Form form = new Form("Zmanim", BoxLayout.y());
         form.setScrollableY(true);
@@ -268,29 +362,78 @@ public class SiddurChatGPT extends Lifecycle {
         fillBackground(form, PAGE_COLOR);
         fillBackground(form.getContentPane(), PAGE_COLOR);
 
-        Label date = new Label(z.date.dayName() + ", " + z.date);
-        date.getAllStyles().setMarginBottom(1);
-        form.add(date);
+        Font rowFont = englishFont().derive(Math.max(MIN_FONT, Math.round(fontSize * 0.6f)), Font.STYLE_PLAIN);
+        Font smallFont = englishFont().derive(Math.max(MIN_INSTRUCTION_FONT, fontSize / 2), Font.STYLE_PLAIN);
+
+        // The picker works in the device's time zone, so it holds noon on the civil date being shown
+        // (noon keeps it clear of DST changes); that date is then read back and used in `zone`.
+        Calendar today = Calendar.getInstance(zone);
+        today.setTime(new Date(nowMillis()));
+        Picker picker = new Picker();
+        picker.setType(Display.PICKER_TYPE_DATE);
+        picker.setFormatter(new SimpleDateFormat("EEE, MMM d, yyyy"));
+        picker.setDate(noonOn(today.get(Calendar.YEAR), today.get(Calendar.MONTH), today.get(Calendar.DAY_OF_MONTH)));
+        picker.getAllStyles().setFont(rowFont);
+        picker.getAllStyles().setFgColor(TITLE_BAR_COLOR);
+
+        Button todayButton = new Button("Today");
+        todayButton.getAllStyles().setFont(smallFont);
+        form.add(BorderLayout.center(picker).add(BorderLayout.EAST, todayButton));
+
+        Label hebrewDate = new Label();
+        hebrewDate.getAllStyles().setMarginBottom(1);
+        form.add(hebrewDate);
         Label place = new Label(simulator.isEnabled() ? "Simulated: " + simulator.describe() : locationSource);
-        place.getAllStyles().setFont(englishFont().derive(Math.max(MIN_INSTRUCTION_FONT, fontSize / 2),
-                Font.STYLE_PLAIN));
+        place.getAllStyles().setFont(smallFont);
         form.add(place);
 
-        Font rowFont = englishFont().derive(Math.max(MIN_FONT, Math.round(fontSize * 0.6f)), Font.STYLE_PLAIN);
-        for (Zmanim.Zman zman : z.times) {
-            Label name = new Label(zman.name);
-            Label time = new Label(Zmanim.formatTime(zman.millis, zone));
-            name.getAllStyles().setFont(rowFont);
-            time.getAllStyles().setFont(rowFont);
-            Container row = BorderLayout.center(name).add(BorderLayout.EAST, time);
-            row.getAllStyles().setPadding(2, 2, 2, 2);
-            form.add(row);
-        }
+        Container rows = new Container(BoxLayout.y());
+        form.add(rows);
         SpanLabel note = new SpanLabel("Sunrise and sunset are accurate to about a minute.");
+        note.getTextAllStyles().setFont(rowFont);
         form.add(note);
+
+        Runnable fill = () -> {
+            Calendar picked = Calendar.getInstance();
+            picked.setTime(picker.getDate());
+            Zmanim z = Zmanim.compute(picked.get(Calendar.YEAR), picked.get(Calendar.MONTH) + 1,
+                    picked.get(Calendar.DAY_OF_MONTH), lat, lon, zone);
+            hebrewDate.setText(z.date.dayName() + ", " + z.date);
+            rows.removeAll();
+            for (Zmanim.Zman zman : z.times) {
+                Label name = new Label(zman.name);
+                Label time = new Label(Zmanim.formatTime(zman.millis, zone));
+                name.getAllStyles().setFont(rowFont);
+                time.getAllStyles().setFont(rowFont);
+                Container row = BorderLayout.center(name).add(BorderLayout.EAST, time);
+                row.getAllStyles().setPadding(2, 2, 2, 2);
+                rows.add(row);
+            }
+            form.revalidate();
+        };
+        picker.addActionListener(evt -> fill.run());
+        todayButton.addActionListener(evt -> {
+            picker.setDate(noonOn(today.get(Calendar.YEAR), today.get(Calendar.MONTH),
+                    today.get(Calendar.DAY_OF_MONTH)));
+            fill.run();
+        });
+        fill.run();
 
         form.getToolbar().setBackCommand("", Toolbar.BackCommandPolicy.AS_ARROW, evt -> mainForm.showBack());
         form.show();
+    }
+
+    /** Noon, device time, on the given date ({@code month} 0-11). */
+    private static Date noonOn(int year, int month, int day) {
+        Calendar cal = Calendar.getInstance();
+        cal.set(Calendar.YEAR, year);
+        cal.set(Calendar.MONTH, month);
+        cal.set(Calendar.DAY_OF_MONTH, day);
+        cal.set(Calendar.HOUR_OF_DAY, 12);
+        cal.set(Calendar.MINUTE, 0);
+        cal.set(Calendar.SECOND, 0);
+        cal.set(Calendar.MILLISECOND, 0);
+        return cal.getTime();
     }
 
     /** Device location if available, else the last one we saw, else {@link #DEFAULT_LOCATION_NAME}. */
@@ -360,7 +503,9 @@ public class SiddurChatGPT extends Lifecycle {
 
     /**
      * Adds the content that applies today. Prayers, sections and lines carrying a
-     * {@code "conditional"} tag are skipped unless {@link DayConditions} says that tag is active.
+     * {@code "conditional"} tag are skipped unless {@link DayConditions} says that tag is active;
+     * Hebrew included because of the date is drawn in {@link #HIGHLIGHT_COLOR} for the first
+     * {@link DayConditions#HIGHLIGHT_DAYS} days its condition applies.
      */
     private void addContent(Container target, Map<String, Object> root, DayConditions conditions) {
         List<?> prayers = root == null ? null : asList(root.get("prayers"));
@@ -372,6 +517,7 @@ public class SiddurChatGPT extends Lifecycle {
             if (!(p instanceof Map)) continue;
             Map<?, ?> prayer = (Map<?, ?>) p;
             if (!inService(prayer.get("services")) || !conditions.shouldShow(prayer.get("conditional"))) continue;
+            boolean prayerRecent = conditions.isRecent(prayer.get("conditional"));
             addEnglish(target, asString(prayer.get("instruction")));
 
             List<?> sections = asList(prayer.get("sections"));
@@ -382,6 +528,7 @@ public class SiddurChatGPT extends Lifecycle {
                 if (!inService(section.get("services")) || !conditions.shouldShow(section.get("conditional"))) {
                     continue;
                 }
+                boolean sectionRecent = prayerRecent || conditions.isRecent(section.get("conditional"));
                 addEnglish(target, asString(section.get("instruction")));
 
                 List<?> lines = asList(section.get("lines"));
@@ -395,7 +542,8 @@ public class SiddurChatGPT extends Lifecycle {
                     if (isTrue(line.get("instruction"))) {
                         addEnglish(target, text);
                     } else {
-                        target.add(hebrewLine(text, line.get("substitutions"), conditions));
+                        boolean recent = sectionRecent || conditions.isRecent(line.get("conditional"));
+                        target.add(hebrewLine(text, line.get("substitutions"), conditions, recent));
                     }
                 }
             }
@@ -436,7 +584,13 @@ public class SiddurChatGPT extends Lifecycle {
     }
 
     private PlaceholderLabel hebrewLabel(String text) {
+        return hebrewLabel(text, false);
+    }
+
+    /** A centred Hebrew line; {@code highlight} draws it in {@link #HIGHLIGHT_COLOR}. */
+    private PlaceholderLabel hebrewLabel(String text, boolean highlight) {
         PlaceholderLabel label = new PlaceholderLabel(text);
+        if (highlight) label.getTextAllStyles().setFgColor(HIGHLIGHT_COLOR);
         label.setRTL(true);
         label.getTextComponent().setRTL(true);
         label.getTextAllStyles().setAlignment(Component.CENTER);
@@ -448,23 +602,28 @@ public class SiddurChatGPT extends Lifecycle {
     /**
      * A Hebrew line, applying any active substitutions. Each substitution in the JSON looks like
      * {@code {"conditional": "<id>", "from": "<exact text>", "to": "<replacement>"}}; when the condition
-     * is active, the first occurrence of "from" is replaced and the replacement is drawn in red.
+     * is active, the first occurrence of "from" is replaced, and the replacement is drawn in red if
+     * the condition is recent ({@link DayConditions#isRecent}). {@code highlight} means the whole
+     * line is there because of a recent condition, so all of it is red.
      */
-    private Component hebrewLine(String text, Object substitutions, DayConditions conditions) {
+    private Component hebrewLine(String text, Object substitutions, DayConditions conditions, boolean highlight) {
         List<?> subs = asList(substitutions);
-        if (subs == null) return hebrewLabel(text);
+        if (subs == null) return hebrewLabel(text, highlight);
 
-        // Segments of [text, changed?] in reading order.
+        // Segments of [text, changed?, red?] in reading order. Changed text isn't searched again.
         List<String> parts = new ArrayList<>();
         List<Boolean> changed = new ArrayList<>();
+        List<Boolean> red = new ArrayList<>();
         parts.add(text);
         changed.add(Boolean.FALSE);
+        red.add(Boolean.FALSE);
         for (Object o : subs) {
             if (!(o instanceof Map)) continue;
             Map<?, ?> sub = (Map<?, ?>) o;
             String from = asString(sub.get("from"));
             String to = asString(sub.get("to"));
             if (from == null || to == null || !conditions.shouldShow(sub.get("conditional"))) continue;
+            Boolean recent = conditions.isRecent(sub.get("conditional"));
             boolean found = false;
             for (int i = 0; i < parts.size() && !found; i++) {
                 if (changed.get(i)) continue;
@@ -474,15 +633,21 @@ public class SiddurChatGPT extends Lifecycle {
                 parts.set(i, p.substring(0, at));
                 parts.add(i + 1, to);
                 changed.add(i + 1, Boolean.TRUE);
+                red.add(i + 1, recent);
                 parts.add(i + 2, p.substring(at + from.length()));
                 changed.add(i + 2, Boolean.FALSE);
+                red.add(i + 2, Boolean.FALSE);
                 found = true;
             }
             if (!found) com.codename1.io.Log.p("Substitution text not found in line: " + from);
         }
-        if (!changed.contains(Boolean.TRUE)) return hebrewLabel(text);
-
-        return new HighlightedLine(parts, changed);
+        if (highlight || !red.contains(Boolean.TRUE)) {
+            // All one colour, so a plain label with the substituted text will do.
+            StringBuilder joined = new StringBuilder();
+            for (String p : parts) joined.append(p);
+            return hebrewLabel(joined.toString(), highlight);
+        }
+        return new HighlightedLine(parts, red);
     }
 
     /** Text whose font size follows the pinch gesture. */
@@ -533,7 +698,7 @@ public class SiddurChatGPT extends Lifecycle {
             for (int i = 0; i < words.size(); i++) {
                 Label l = words.get(i);
                 l.getAllStyles().setFont(sized);
-                l.getAllStyles().setFgColor(wordChanged.get(i) ? SUBSTITUTED_COLOR : defaultColor);
+                l.getAllStyles().setFgColor(wordChanged.get(i) ? HIGHLIGHT_COLOR : defaultColor);
                 l.getAllStyles().setPaddingUnit(Style.UNIT_TYPE_PIXELS);
                 l.getAllStyles().setPadding(0, 0, gap, gap);
                 l.getAllStyles().setMargin(0, 0, 0, 0);

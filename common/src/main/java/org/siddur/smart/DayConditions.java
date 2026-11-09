@@ -63,10 +63,16 @@ public final class DayConditions {
 
     private static final Set<String> warnedUnknown = new HashSet<>();
 
-    private final Set<String> active;
+    /** Content is highlighted for this many days, counting the day its condition starts. */
+    public static final int HIGHLIGHT_DAYS = 15;
 
-    private DayConditions(Set<String> active) {
+    private final Set<String> active;
+    /** Active conditions that began within the last {@link #HIGHLIGHT_DAYS} days. */
+    private final Set<String> recent;
+
+    private DayConditions(Set<String> active, Set<String> recent) {
         this.active = active;
+        this.recent = recent;
     }
 
     /** Conditions for a resolved day at its location. */
@@ -81,6 +87,20 @@ public final class DayConditions {
     }
 
     static DayConditions compute(HebrewDate date, boolean inIsrael, boolean inJerusalem, boolean beforeMidday) {
+        Set<String> active = activeOn(date, inIsrael, inJerusalem, beforeMidday);
+        // A condition is recent unless it was also active on each of the previous HIGHLIGHT_DAYS days.
+        Set<String> recent = new HashSet<>();
+        for (int back = 1; back <= HIGHLIGHT_DAYS; back++) {
+            Set<String> earlier = activeOn(date.plusDays(-back), inIsrael, inJerusalem, false);
+            for (String id : active) {
+                if (!earlier.contains(id)) recent.add(id);
+            }
+        }
+        return new DayConditions(active, recent);
+    }
+
+    private static Set<String> activeOn(HebrewDate date, boolean inIsrael, boolean inJerusalem,
+            boolean beforeMidday) {
         Set<String> active = new HashSet<>();
         int dow = date.dayOfWeek();
         int m = date.month;
@@ -134,7 +154,7 @@ public final class DayConditions {
         if (active.contains(ROSH_HODESH) || active.contains(HOL_HAMOED_PESAH) || active.contains(HOL_HAMOED_SUCCOT)) {
             active.add(ROSH_HODESH_HOL_HAMMOED);
         }
-        return new DayConditions(active);
+        return active;
     }
 
     /**
@@ -207,7 +227,7 @@ public final class DayConditions {
     public DayConditions with(String id) {
         Set<String> copy = new HashSet<>(active);
         copy.add(id);
-        return new DayConditions(copy);
+        return new DayConditions(copy, recent);
     }
 
     public boolean isActive(String id) {
@@ -231,6 +251,21 @@ public final class DayConditions {
                 com.codename1.io.Log.p("Unknown content condition '" + id + "' - content hidden");
             }
             if (active.contains(id)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Whether content tagged with {@code conditional} should be highlighted: one of its tags is
+     * active and started within the last {@link #HIGHLIGHT_DAYS} days. Untagged content and
+     * personal conditions like {@link #BAD_DREAM} are never highlighted.
+     */
+    public boolean isRecent(Object conditional) {
+        if (conditional instanceof String) return recent.contains(conditional);
+        if (conditional instanceof List) {
+            for (Object o : (List<?>) conditional) {
+                if (recent.contains(o)) return true;
+            }
         }
         return false;
     }

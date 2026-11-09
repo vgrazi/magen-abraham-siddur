@@ -91,6 +91,13 @@ public final class Simulator {
     public double longitude() { return place.longitude; }
     public TimeZone timeZone() { return TimeZone.getTimeZone(place.timeZone); }
 
+    /** Changes the simulated civil date ({@code month} 1-12), keeping the time and location. */
+    public void setDate(int year, int month, int day) {
+        this.year = year;
+        this.month = month;
+        this.day = day;
+    }
+
     /** The simulated instant: the chosen wall-clock time in the chosen location's time zone. */
     public long millis() {
         Calendar cal = Calendar.getInstance(timeZone());
