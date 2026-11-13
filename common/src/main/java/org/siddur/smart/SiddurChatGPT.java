@@ -8,6 +8,11 @@ import com.codename1.location.LocationManager;
 import com.codename1.ui.util.UITimer;
 import com.codename1.system.Lifecycle;
 import com.codename1.ui.Button;
+import com.codename1.ui.Command;
+import com.codename1.ui.Graphics;
+import com.codename1.ui.Image;
+import com.codename1.ui.animations.Motion;
+import com.codename1.ui.geom.Dimension;
 import com.codename1.ui.Display;
 import com.codename1.ui.Container;
 import com.codename1.ui.Font;
@@ -44,6 +49,8 @@ public class SiddurChatGPT extends Lifecycle {
     /** Starting size before the user has pinched. */
     private static final int DEFAULT_FONT = 40;
     private static final String LOCATION_KEY = "siddur.lastLocation";
+    /** "paged" or "scroll"; missing means paged, the default. */
+    private static final String LAYOUT_KEY = "siddur.layout";
     /** Used until the device reports a location. */
     private static final String DEFAULT_LOCATION_NAME = "Brooklyn, NY";
     private static final double DEFAULT_LATITUDE = 40.61;
@@ -60,6 +67,8 @@ public class SiddurChatGPT extends Lifecycle {
      * stays visible behind the new one. White, to match the theme's dark text and white labels.
      */
     private static final int PAGE_COLOR = 0xffffff;
+    /** Blank space below the last line of text, in millimeters. */
+    private static final float BOTTOM_SPACE_MM = 20;
     private Map<String, Object> contentRoot;
     /** The prayer text: one child per line or instruction dropdown. */
     private Container content;
@@ -89,6 +98,7 @@ public class SiddurChatGPT extends Lifecycle {
     public void runApp() {
         Object storedSize = Storage.getInstance().readObject(FONT_KEY);
         fontSize = storedSize instanceof Integer ? (Integer) storedSize : DEFAULT_FONT;
+        paged = !"scroll".equals(Storage.getInstance().readObject(LAYOUT_KEY));
 
         Form form = new PinchZoomForm("Magen Abraham Siddur");
         paintTitleBar(form);
@@ -96,14 +106,24 @@ public class SiddurChatGPT extends Lifecycle {
         fillBackground(form.getContentPane(), PAGE_COLOR);
 
         content = new Container(BoxLayout.y());
+        // Extra room below the last line so the end of the text isn't flush with the screen edge.
+        content.getAllStyles().setPaddingUnit(Style.UNIT_TYPE_DIPS);
+        content.getAllStyles().setPaddingBottom(BOTTOM_SPACE_MM);
         // The text scrolls in its own container rather than the form's content pane, because
         // reflowKeepingTop() needs to set the scroll position, which Codename One only allows from
         // inside the scrolling component.
         scroller = new Scroller();
         scroller.add(content);
+        scroller.setScrollVisible(!paged);
         // Only noted here: resizing waits until the text is still (see SCROLL_SETTLE_MS).
         scroller.addScrollListener((x, y, oldX, oldY) -> {
-            if (!adjustingLayout) lastScrollMillis = System.currentTimeMillis();
+            if (adjustingLayout) return;
+            lastScrollMillis = System.currentTimeMillis();
+            // Moved by something other than a page turn (e.g. a mouse wheel in the simulator).
+            if (paged && turn == null) {
+                pageBottom = pageEnd(y);
+                pageHistory.clear();
+            }
         });
         form.add(BorderLayout.CENTER, scroller);
         form.add(BorderLayout.NORTH, buildDateBar());
@@ -121,6 +141,14 @@ public class SiddurChatGPT extends Lifecycle {
                     service = null; // re-pick for the simulated time
                     applyDay(true);
                 }));
+        final Command[] layoutCommand = new Command[1];
+        layoutCommand[0] = form.getToolbar().addCommandToOverflowMenu(layoutCommandName(), null, evt -> {
+            setPaged(!paged);
+            layoutCommand[0].setCommandName(layoutCommandName());
+        });
+        // Arrow keys turn pages too (handy in the desktop simulator).
+        form.addGameKeyListener(Display.GAME_LEFT, evt -> turnPage(NEXT_PAGE_FROM_LEFT));
+        form.addGameKeyListener(Display.GAME_RIGHT, evt -> turnPage(!NEXT_PAGE_FROM_LEFT));
         form.getToolbar().addCommandToOverflowMenu("Bad-dream prayer: show / hide", null, evt -> {
             badDream = !badDream;
             applyDay(true);
@@ -147,7 +175,6 @@ public class SiddurChatGPT extends Lifecycle {
         super.start();
         if (resuming) {
             service = null; // coming back later: pick the service for the new time of day
-            viewDate = null; // and for the real date, so a date picked earlier isn't left showing
             refreshDay(true);
         }
         // Also covers coming back from the settings screen: access is now granted, so it turns on.
@@ -212,6 +239,8 @@ public class SiddurChatGPT extends Lifecycle {
         if (!dayChanged) return;
         // Not shown on screen; written to the log for checking the date calculation.
         com.codename1.io.Log.p("Hebrew day: " + status);
+        abortTurn();
+        pageHistory.clear();
         content.removeAll();
         addContent(content, contentRoot, conditions);
         boolean newService = !service.equals(shownService);
@@ -220,6 +249,7 @@ public class SiddurChatGPT extends Lifecycle {
         if (form != null) form.revalidate();
         // A different service starts at the top; a same-service rebuild (e.g. at sunset) keeps the place.
         if (newService) scroller.scrollTo(0);
+        if (paged) showPage(pageStartAt(scroller.getScrollY()), -1);
     }
 
     /** The service whose content is currently laid out. */
@@ -253,53 +283,20 @@ public class SiddurChatGPT extends Lifecycle {
         return now < z.hatzotGra ? SHACHARIT : MINCHA;
     }
 
-    /**
-     * The moment the app treats as now: the simulator's, else the real time — moved to
-     * {@link #viewDate} if one is picked, keeping the time of day so sunset and the service still apply.
-     */
+    /** The moment the app treats as now: the simulator's, else the real time. */
     private long nowMillis() {
-        if (simulator.isEnabled()) return simulator.millis();
-        long now = System.currentTimeMillis();
-        if (viewDate == null) return now;
-        Calendar cal = Calendar.getInstance();
-        cal.setTime(new Date(now));
-        cal.set(Calendar.YEAR, viewDate[0]);
-        cal.set(Calendar.MONTH, viewDate[1] - 1);
-        cal.set(Calendar.DAY_OF_MONTH, viewDate[2]);
-        return cal.getTime().getTime();
+        return simulator.isEnabled() ? simulator.millis() : System.currentTimeMillis();
     }
 
-    /** Civil date picked in the date bar ({year, month 1-12, day}); null for today. */
-    private int[] viewDate;
-    private Picker datePicker;
     private Label hebrewDateLabel;
-    private Button todayButton;
+    /** The theme's colour for {@link #hebrewDateLabel}, used when showing today. */
+    private int hebrewDateColor;
 
-    /**
-     * The bar above the prayer text: the civil date being shown (tap to pick another), its Hebrew
-     * date, and a Today button that appears when another date is picked.
-     */
+    /** The bar above the prayer text, showing the Hebrew date. */
     private Container buildDateBar() {
-        datePicker = new Picker();
-        datePicker.setType(Display.PICKER_TYPE_DATE);
-        datePicker.setFormatter(new SimpleDateFormat("EEE, MMM d, yyyy"));
-        datePicker.addActionListener(evt -> {
-            Calendar c = Calendar.getInstance();
-            c.setTime(datePicker.getDate());
-            showDate(c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH));
-        });
-
         hebrewDateLabel = new Label();
-        todayButton = new Button("Today");
-        todayButton.setHidden(true);
-        todayButton.addActionListener(evt -> {
-            Calendar c = Calendar.getInstance();
-            showDate(c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH));
-        });
-
-        Container east = new Container(BoxLayout.x());
-        east.addAll(hebrewDateLabel, todayButton);
-        Container bar = BorderLayout.center(datePicker).add(BorderLayout.EAST, east);
+        hebrewDateColor = hebrewDateLabel.getUnselectedStyle().getFgColor();
+        Container bar = BorderLayout.east(hebrewDateLabel);
         fillBackground(bar, DATE_BAR_COLOR);
         return bar;
     }
@@ -307,22 +304,9 @@ public class SiddurChatGPT extends Lifecycle {
     /** Light grey behind the date bar, to set it apart from the prayer text. */
     private static final int DATE_BAR_COLOR = 0xf2f2f2;
 
-    /** Shows everything as of the given civil date ({@code month} 1-12). */
-    private void showDate(int year, int month, int day) {
-        if (simulator.isEnabled()) {
-            simulator.setDate(year, month, day);
-        } else {
-            Calendar today = Calendar.getInstance();
-            boolean isToday = today.get(Calendar.YEAR) == year && today.get(Calendar.MONTH) + 1 == month
-                    && today.get(Calendar.DAY_OF_MONTH) == day;
-            viewDate = isToday ? null : new int[]{year, month, day};
-        }
-        applyDay(true);
-    }
-
-    /** Brings the date bar in line with {@code day}: red, with a Today button, when not showing today. */
+    /** Brings the date bar in line with {@code day}: red when the simulator is showing another date. */
     private void updateDateBar(HalachicDay day) {
-        if (datePicker == null) return;
+        if (hebrewDateLabel == null) return;
         TimeZone zone = simulator.isEnabled() ? simulator.timeZone() : TimeZone.getDefault();
         Calendar shown = Calendar.getInstance(zone);
         shown.setTime(new Date(nowMillis()));
@@ -331,14 +315,8 @@ public class SiddurChatGPT extends Lifecycle {
                 && shown.get(Calendar.MONTH) == today.get(Calendar.MONTH)
                 && shown.get(Calendar.DAY_OF_MONTH) == today.get(Calendar.DAY_OF_MONTH);
 
-        datePicker.setDate(noonOn(shown.get(Calendar.YEAR), shown.get(Calendar.MONTH),
-                shown.get(Calendar.DAY_OF_MONTH)));
-        datePicker.getAllStyles().setFgColor(isToday ? TITLE_BAR_COLOR : HIGHLIGHT_COLOR);
+        hebrewDateLabel.getAllStyles().setFgColor(isToday ? hebrewDateColor : HIGHLIGHT_COLOR);
         hebrewDateLabel.setText(day.date + (day.afterSunset ? " (eve)" : ""));
-        if (todayButton.isHidden() == isToday) return;
-        todayButton.setHidden(isToday);
-        Form form = todayButton.getComponentForm();
-        if (form != null) form.revalidate();
     }
 
     private Zmanim zmanimFor(long now) {
@@ -744,22 +722,28 @@ public class SiddurChatGPT extends Lifecycle {
      * further away is left to {@link #catchUp}.
      */
     private void resizeVisible() {
-        // Shrinking text pulls more lines onto the screen, so repeat until none in view are stale.
+        int height = scroller.getHeight();
+        int margin = Math.round(height * OFFSCREEN_MARGIN);
+        resizeNear(margin, height + margin);
+    }
+
+    /**
+     * Brings text from {@code above} pixels above the top of the screen to {@code below} pixels
+     * under it to {@link #fontSize}, keeping the top of the screen where it is.
+     */
+    private void resizeNear(int above, int below) {
+        // Shrinking text pulls more lines into range, so repeat until none in range are stale.
         for (int pass = 0; pass < 5; pass++) {
-            List<Resizable> stale = staleNearScreen();
+            int top = scroller.getScrollY();
+            List<Resizable> stale = staleBetween(top - above, top + below);
             if (stale.isEmpty()) return;
             reflowKeepingTop(stale);
         }
     }
 
-    /** Text on screen or within {@link #OFFSCREEN_MARGIN} of it that isn't at {@link #fontSize}. */
-    private List<Resizable> staleNearScreen() {
+    /** Text overlapping content-space {@code from}..{@code to} that isn't at {@link #fontSize}. */
+    private List<Resizable> staleBetween(int from, int to) {
         List<Resizable> stale = new ArrayList<>();
-        int top = scroller.getScrollY();
-        int height = scroller.getHeight();
-        int margin = Math.round(height * OFFSCREEN_MARGIN);
-        int from = top - margin;
-        int to = top + height + margin;
         for (int i = 0; i < content.getComponentCount(); i++) {
             Component c = content.getComponentAt(i);
             int y = content.getY() + c.getY();
@@ -794,9 +778,21 @@ public class SiddurChatGPT extends Lifecycle {
                     break;
                 }
             }
-            for (Resizable r : items) r.applyFontSize(fontSize);
+            for (Resizable r : items) {
+                // Text above the screen changing height moves the pages already turned through.
+                Component c = (Component) r;
+                if (content.getY() + c.getY() < top) pageHistory.clear();
+                r.applyFontSize(fontSize);
+            }
             form.revalidate();
-            if (anchor != null) scroller.scrollTo(content.getY() + anchor.getY() - anchorOffset);
+            if (anchor != null) {
+                int newTop = content.getY() + anchor.getY() - anchorOffset;
+                // A page that starts partway into a paragraph starts on one of its rows; after
+                // re-wrapping, the old offset may fall mid-row, so go back to that row's start.
+                if (paged && anchorOffset < 0) newTop = rowStartAtOrAbove(anchor, newTop);
+                scroller.scrollTo(newTop);
+            }
+            if (paged && turn == null) pageBottom = pageEnd(scroller.getScrollY());
         } finally {
             adjustingLayout = false;
         }
@@ -836,6 +832,10 @@ public class SiddurChatGPT extends Lifecycle {
             scheduleCatchUp(CATCH_UP_INTERVAL_MS); // the size is still changing
             return;
         }
+        if (turn != null) {
+            scheduleCatchUp(SCROLL_SETTLE_MS); // a page is being turned
+            return;
+        }
         long sinceScroll = System.currentTimeMillis() - lastScrollMillis;
         if (sinceScroll < SCROLL_SETTLE_MS) {
             scheduleCatchUp((int) (SCROLL_SETTLE_MS - sinceScroll));
@@ -871,8 +871,355 @@ public class SiddurChatGPT extends Lifecycle {
         return found;
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // Page turning. The text stays in the one long column used for scrolling; a page is a
+    // screen-high window onto it that starts at the top of a line, and anything below the last
+    // whole line is painted over (so it waits for the next page). Turning slides pictures of the
+    // two pages sideways, which is cheap to draw, rather than moving the live text.
+
+    /** Turn pages sideways (the default) rather than scrolling the text vertically. */
+    private boolean paged;
+    /**
+     * Pages run right to left, as in a Hebrew book: the next page comes in from the left, so
+     * swiping to the right (or pressing the left arrow) turns forward.
+     */
+    private static final boolean NEXT_PAGE_FROM_LEFT = true;
+    /** Content-space y where the page on screen ends; text from here down is hidden. -1 when scrolling. */
+    private int pageBottom = -1;
+    /** The page turn being dragged or animated; null when none. */
+    private PageTurn turn;
+    /** Time for a page to slide the full width of the screen. */
+    private static final int TURN_MS = 260;
+    /** A turn released after sliding this fraction of the width completes; less springs back. */
+    private static final float TURN_COMMIT_FRACTION = 0.25f;
+    /** Finger speed, in pixels per millisecond, that completes a turn however short the swipe. */
+    private static final float TURN_FLING_SPEED = 0.4f;
+    /** Movement, in millimetres, before a press counts as a swipe. */
+    private static final int SWIPE_SLOP_MM = 2;
+    /** Line drawn between the two pages while they slide. */
+    private static final int PAGE_EDGE_COLOR = 0xcccccc;
+
+    private static final class PageTurn {
+        /** +1 if the pages slide right, -1 if left. */
+        final int direction;
+        boolean forward;
+        /** Top of the page arriving. */
+        int newTop;
+        final Image from, to;
+        /** The page being left, for springing back; shifted if text above it is re-wrapped. */
+        int oldTop, oldBottom;
+        /** How far, in pixels, the pages have slid (0 to the width of the screen). */
+        int offset;
+        /** Set once the finger lets go: slides to the end, or back to 0. */
+        Motion motion;
+        boolean completing;
+
+        PageTurn(int direction, Image from, Image to) {
+            this.direction = direction;
+            this.from = from;
+            this.to = to;
+        }
+    }
+
+    private String layoutCommandName() {
+        return paged ? "Scroll vertically" : "Turn pages (right to left)";
+    }
+
+    private void setPaged(boolean on) {
+        if (on == paged) return;
+        abortTurn();
+        int top = scroller.getScrollY();
+        paged = on;
+        pageHistory.clear();
+        Storage.getInstance().writeObject(LAYOUT_KEY, on ? "paged" : "scroll");
+        scroller.setScrollVisible(!on);
+        // Paged mode adds a screen of room after the text (see Scroller.calcScrollSize).
+        scroller.setShouldCalcPreferredSize(true);
+        Form form = scroller.getComponentForm();
+        if (form != null) form.revalidate();
+        if (on) {
+            showPage(pageStartAt(top), -1);
+        } else {
+            pageBottom = -1;
+            scroller.scrollTo(top);
+            scroller.repaint();
+        }
+    }
+
+    /**
+     * Shows the page starting at content-space {@code top}. {@code bottom} is where it ends, or -1
+     * to fit as many whole lines as the screen holds. Returns how far the text moved down because
+     * text above the page was re-wrapped to the current size (positions below {@code top} moved
+     * by the same amount).
+     */
+    private int showPage(int top, int bottom) {
+        adjustingLayout = true;
+        try {
+            scroller.scrollTo(top);
+        } finally {
+            adjustingLayout = false;
+        }
+        int before = scroller.getScrollY();
+        resizeVisible();
+        int shift = scroller.getScrollY() - before;
+        pageBottom = bottom >= 0 ? bottom + shift : pageEnd(scroller.getScrollY());
+        scroller.repaint();
+        return shift;
+    }
+
+    /** Content-space y of the top of {@code c}, a component anywhere inside {@link #content}. */
+    private int contentY(Component c) {
+        return c.getAbsoluteY() - content.getAbsoluteY() + content.getY();
+    }
+
+    /** Content-space y just below the last line of text. */
+    private int contentEnd() {
+        int count = content.getComponentCount();
+        if (count == 0) return 0;
+        Component last = content.getComponentAt(count - 1);
+        return content.getY() + last.getY() + last.getHeight();
+    }
+
+    /**
+     * Content-space tops of the rows of text in {@code c}, in order, so a paragraph too tall for
+     * one page can be split between rows. Components that aren't wrapped text have none.
+     */
+    private List<Integer> rowStarts(Component c) {
+        List<Integer> rows = new ArrayList<>();
+        if (c instanceof PlaceholderLabel) {
+            com.codename1.ui.TextArea text = ((PlaceholderLabel) c).getTextComponent();
+            Font font = text.getStyle().getFont();
+            if (font == null) return rows;
+            int rowHeight = font.getHeight() + text.getRowsGap();
+            int first = contentY(text) + text.getStyle().getPaddingTop();
+            for (int i = 0; i < text.getLines(); i++) rows.add(first + i * rowHeight);
+        } else if (c instanceof HighlightedLine) {
+            int last = Integer.MIN_VALUE;
+            HighlightedLine line = (HighlightedLine) c;
+            for (int i = 0; i < line.getComponentCount(); i++) {
+                int y = contentY(line.getComponentAt(i));
+                if (y > last) rows.add(y); // words on one row share a top
+                last = Math.max(last, y);
+            }
+        }
+        return rows;
+    }
+
+    /** The start of the row of {@code c} at or above content-space {@code y}; the top of {@code c} if none. */
+    private int rowStartAtOrAbove(Component c, int y) {
+        int best = content.getY() + c.getY();
+        for (int row : rowStarts(c)) {
+            if (row > y) break;
+            best = Math.max(best, row);
+        }
+        return best;
+    }
+
+    /** The start of the first row of {@code c} at or below content-space {@code y}; the bottom of {@code c} if none. */
+    private int rowStartAtOrBelow(Component c, int y) {
+        for (int row : rowStarts(c)) {
+            if (row >= y) return row;
+        }
+        return content.getY() + c.getY() + c.getHeight();
+    }
+
+    /** Where a page should start so that content-space {@code y} is on it: the start of the line there. */
+    private int pageStartAt(int y) {
+        for (int i = 0; i < content.getComponentCount(); i++) {
+            Component c = content.getComponentAt(i);
+            int top = content.getY() + c.getY();
+            if (top + c.getHeight() <= y) continue;
+            return top >= y ? top : rowStartAtOrAbove(c, y);
+        }
+        return y;
+    }
+
+    /**
+     * Where the page starting at {@code top} ends: the first line that doesn't fit whole. A
+     * paragraph that runs off the bottom is split between its rows, as in a book, so the page
+     * isn't left part empty.
+     */
+    private int pageEnd(int top) {
+        int limit = top + scroller.getHeight();
+        for (int i = 0; i < content.getComponentCount(); i++) {
+            Component c = content.getComponentAt(i);
+            int y = content.getY() + c.getY();
+            int bottom = y + c.getHeight();
+            if (bottom <= top || bottom <= limit) continue;
+            List<Integer> rows = rowStarts(c);
+            int firstRow = rows.isEmpty() ? y : rows.get(0);
+            int row = rowStartAtOrAbove(c, limit); // the row that crosses the bottom of the screen
+            if (row > Math.max(top, firstRow)) return row; // at least one row fits here
+            return y > top ? y : limit;
+        }
+        return limit;
+    }
+
+    /**
+     * Tops of the pages turned forward from, most recent last, so turning back returns to exactly
+     * the pages already seen. Cleared when the text is re-wrapped and those positions move.
+     */
+    private final List<Integer> pageHistory = new ArrayList<>();
+
+    /** Where the page before the one starting at {@code top} starts, so that it ends at {@code top}. */
+    private int pageTopBefore(int top) {
+        int limit = top - scroller.getHeight();
+        if (limit <= 0) return 0;
+        for (int i = 0; i < content.getComponentCount(); i++) {
+            Component c = content.getComponentAt(i);
+            int y = content.getY() + c.getY();
+            if (y + c.getHeight() <= limit) continue;
+            int start = y >= limit ? y : rowStartAtOrBelow(c, limit);
+            return start < top ? start : limit;
+        }
+        return limit;
+    }
+
+    /** Turns a page with no swipe (arrow keys): slides it all the way. */
+    private void turnPage(boolean forward) {
+        if (turn != null) finishTurn();
+        if (beginTurn(forward)) releaseTurn(true);
+    }
+
+    /**
+     * Starts turning to the next or previous page: moves to it and takes pictures of the page
+     * being left and the one arriving, which slide until {@link #finishTurn}. False at either end.
+     */
+    private boolean beginTurn(boolean forward) {
+        if (!paged || turn != null || scroller.getWidth() <= 0) return false;
+        int target;
+        int targetBottom;
+        if (forward) {
+            if (pageBottom < 0 || pageBottom >= contentEnd()) return false;
+            target = pageBottom;
+            targetBottom = -1;
+        } else {
+            if (scroller.getScrollY() <= 0) return false;
+            resizeNear(scroller.getHeight(), 0); // the page before must be at the current size
+            int last = pageHistory.isEmpty() ? -1 : pageHistory.get(pageHistory.size() - 1);
+            target = last >= 0 && last < scroller.getScrollY() ? last : pageTopBefore(scroller.getScrollY());
+            // Ends where this one starts, so turning forward again comes back to the same page.
+            targetBottom = scroller.getScrollY();
+        }
+        int oldTop = scroller.getScrollY();
+        int oldBottom = pageBottom;
+        Image from = scroller.snapshot(0);
+        // Re-wrapping text above the new page moves everything below it, the old page included.
+        int shift = showPage(target, targetBottom);
+        Image to = scroller.snapshot(1);
+
+        int direction = forward == NEXT_PAGE_FROM_LEFT ? 1 : -1;
+        turn = new PageTurn(direction, from, to);
+        turn.forward = forward;
+        turn.oldTop = oldTop + shift;
+        turn.oldBottom = oldBottom + shift;
+        turn.newTop = scroller.getScrollY();
+        Form form = scroller.getComponentForm();
+        if (form != null) form.registerAnimated(scroller);
+        scroller.repaint();
+        return true;
+    }
+
+    /** Follows the finger: {@code dx} is how far it has moved right since the turn began. */
+    private void dragTurn(int dx) {
+        if (turn == null || turn.motion != null) return;
+        turn.offset = Math.max(0, Math.min(scroller.getWidth(), dx * turn.direction));
+        scroller.repaint();
+    }
+
+    /** Lets go of the page: it slides on to the end if {@code complete}, else back to where it was. */
+    private void releaseTurn(boolean complete) {
+        if (turn == null || turn.motion != null) return;
+        int width = scroller.getWidth();
+        int dest = complete ? width : 0;
+        int duration = Math.max(60, TURN_MS * Math.abs(dest - turn.offset) / Math.max(1, width));
+        turn.completing = complete;
+        turn.motion = Motion.createEaseOutMotion(turn.offset, dest, duration);
+        turn.motion.start();
+        scroller.repaint();
+    }
+
+    /** Ends the turn at once: on the new page if it was completing, else back on the old one. */
+    private void finishTurn() {
+        PageTurn t = turn;
+        if (t == null) return;
+        turn = null;
+        // Put the text exactly at the page landed on, in case anything moved it during the slide.
+        adjustingLayout = true;
+        try {
+            scroller.scrollTo(t.completing ? t.newTop : t.oldTop);
+        } finally {
+            adjustingLayout = false;
+        }
+        if (!t.completing) {
+            pageBottom = t.oldBottom;
+        } else if (t.forward) {
+            pageHistory.add(t.oldTop);
+        } else {
+            int last = pageHistory.size() - 1;
+            if (last >= 0 && pageHistory.get(last) == t.newTop) pageHistory.remove(last);
+            else pageHistory.clear(); // came back to a page not in the history: it no longer applies
+        }
+        lastScrollMillis = System.currentTimeMillis(); // let catchUp wait for things to settle
+        Form form = scroller.getComponentForm();
+        // Not from inside animate(), which the form is iterating over.
+        if (form != null) Display.getInstance().callSerially(() -> {
+            if (turn == null) form.deregisterAnimated(scroller);
+        });
+        scroller.repaint();
+    }
+
+    /**
+     * Wheel or trackpad movement, in millimetres, that turns a page. A wheel scrolled down, or a
+     * trackpad pushed toward the next page, turns forward.
+     */
+    private static final int WHEEL_TURN_MM = 4;
+    /** A pause this long ends one wheel / trackpad gesture; each gesture turns at most one page. */
+    private static final int WHEEL_GESTURE_GAP_MS = 250;
+    private int wheelX, wheelY;
+    private long wheelTime;
+    private boolean wheelTurned;
+
+    /** Paged mode: adds up a wheel / trackpad gesture and turns one page once it is big enough. */
+    private void wheelPage(int dx, int dy) {
+        long now = System.currentTimeMillis();
+        if (now - wheelTime > WHEEL_GESTURE_GAP_MS) {
+            wheelX = 0;
+            wheelY = 0;
+            wheelTurned = false;
+        }
+        wheelTime = now;
+        if (wheelTurned) return; // the rest of the gesture, e.g. trackpad momentum, is ignored
+        wheelX += dx;
+        wheelY += dy;
+        int threshold = Display.getInstance().convertToPixels(WHEEL_TURN_MM);
+        // Codename One scrolls by (position - delta): a positive delta moves toward the top / left.
+        boolean forward;
+        if (Math.abs(wheelY) >= threshold && Math.abs(wheelY) >= Math.abs(wheelX)) {
+            forward = wheelY < 0;
+        } else if (Math.abs(wheelX) >= threshold) {
+            forward = (wheelX > 0) == NEXT_PAGE_FROM_LEFT;
+        } else {
+            return;
+        }
+        wheelTurned = true;
+        turnPage(forward);
+    }
+
+    /** Drops any turn in progress, springing back if the finger hadn't let go. */
+    private void abortTurn() {
+        if (turn != null) finishTurn();
+    }
+
+
+
+    /** Pictures of the pages for {@link PageTurn}, kept to avoid allocating two screens per turn. */
+    private final Image[] pageImages = new Image[2];
+
     /** The scrolling area holding the text; exists so {@link #reflowKeepingTop} can set the scroll position. */
-    private static final class Scroller extends Container {
+    private final class Scroller extends Container {
+        private int laidOutHeight;
+
         Scroller() {
             super(BoxLayout.y());
             setScrollableY(true);
@@ -881,6 +1228,102 @@ public class SiddurChatGPT extends Lifecycle {
         void scrollTo(int y) {
             int max = Math.max(0, getScrollDimension().getHeight() - getHeight());
             setScrollY(Math.max(0, Math.min(max, y)));
+        }
+
+        /** In paged mode, a screen of room after the text so the last page can start anywhere. */
+        @Override
+        protected Dimension calcScrollSize() {
+            Dimension size = super.calcScrollSize();
+            return paged ? new Dimension(size.getWidth(), size.getHeight() + getHeight()) : size;
+        }
+
+        /** Paged mode turns pages instead of scrolling, so drags don't move the text. */
+        @Override
+        public void pointerDragged(int x, int y) {
+            if (!paged) super.pointerDragged(x, y);
+        }
+
+        /**
+         * Nor does focus: the arrow keys move focus (e.g. onto an instruction arrow), and Codename
+         * One then smoothly scrolls to show it, which dragged the text away from the page just
+         * turned to and left the screen masked out. In paged mode only page turns move the text.
+         */
+        @Override
+        public void scrollRectToVisible(int x, int y, int width, int height, Component coordinateSpace) {
+            if (!paged) super.scrollRectToVisible(x, y, width, height, coordinateSpace);
+        }
+
+        /** Nor does a mouse wheel or trackpad: in paged mode it turns a page (see {@link #wheelPage}). */
+        @Override
+        protected boolean mouseWheel(com.codename1.ui.events.WheelEvent ev) {
+            if (!paged) return super.mouseWheel(ev);
+            wheelPage(ev.getDeltaX(), ev.getDeltaY());
+            return true;
+        }
+
+        @Override
+        protected void laidOut() {
+            super.laidOut();
+            // e.g. the screen was rotated: the page holds a different amount now.
+            if (paged && turn == null && getHeight() != laidOutHeight) pageBottom = pageEnd(getScrollY());
+            laidOutHeight = getHeight();
+        }
+
+        @Override
+        public boolean animate() {
+            boolean scrolling = super.animate();
+            PageTurn t = turn;
+            if (t == null || t.motion == null) return scrolling;
+            t.offset = t.motion.getValue();
+            if (t.motion.isFinished()) finishTurn();
+            return true;
+        }
+
+        /** Coordinates here are scrolled: the visible area starts at (getX() + scrollX, getY() + scrollY). */
+        @Override
+        public void paint(Graphics g) {
+            int left = getX() + getScrollX();
+            int top = getY() + getScrollY();
+            PageTurn t = turn;
+            if (t != null) {
+                int width = getWidth();
+                int x = left + t.offset * t.direction;
+                g.drawImage(t.from, x, top);
+                g.drawImage(t.to, x - t.direction * width, top);
+                g.setColor(PAGE_EDGE_COLOR);
+                int edge = t.direction > 0 ? x : x + width;
+                g.fillRect(edge - 1, top, Math.max(2, Display.getInstance().convertToPixels(0.3f)), getHeight());
+                return;
+            }
+            super.paint(g);
+            if (paged && pageBottom >= 0) {
+                int maskTop = getY() + pageBottom;
+                int maskBottom = top + getHeight();
+                if (maskTop < maskBottom) {
+                    g.setColor(PAGE_COLOR);
+                    g.fillRect(left, maskTop, getWidth(), maskBottom - maskTop);
+                }
+            }
+        }
+
+        /** A picture of what is on screen now, drawn into {@link #pageImages}[{@code slot}]. */
+        Image snapshot(int slot) {
+            int w = getWidth();
+            int h = getHeight();
+            Image img = pageImages[slot];
+            if (img == null || img.getWidth() != w || img.getHeight() != h) {
+                img = Image.createImage(w, h, 0xff000000 | PAGE_COLOR);
+                pageImages[slot] = img;
+            }
+            Graphics g = img.getGraphics();
+            g.setColor(PAGE_COLOR);
+            g.fillRect(0, 0, w, h);
+            int dx = getX() + getScrollX();
+            int dy = getY() + getScrollY();
+            g.translate(-dx, -dy);
+            paint(g);
+            g.translate(dx, dy);
+            return img;
         }
     }
 
@@ -932,9 +1375,79 @@ public class SiddurChatGPT extends Lifecycle {
             // The outermost strip is left to Codename One's own edge swipe (see EDGE_SWIPE_FRACTION).
             int builtIn = width / UIManager.getInstance().getThemeConstant("sideSwipeSensitiveInt", 10);
             boolean inZone = x >= builtIn && x < width / EDGE_SWIPE_FRACTION;
-            edgeStartX = inZone && !getToolbar().isSideMenuShowing() ? x : -1;
+            boolean menuShowing = getToolbar().isSideMenuShowing();
+            // When turning pages, a pull to the right turns forward, so only the built-in strip opens the drawer.
+            edgeStartX = inZone && !paged && !menuShowing ? x : -1;
             edgeStartY = y;
+            if (turn != null) finishTurn(); // a page still sliding lands at once
+            swipeStartX = paged && x >= builtIn && !menuShowing ? x : -1;
+            swipeStartY = y;
+            swipeX = x;
+            swipeTime = System.currentTimeMillis();
+            swipeSpeed = 0;
+            swiped = false;
             super.pointerPressed(x, y);
+        }
+
+        /** Where a press that might become a page swipe started; -1 when there isn't one. */
+        private int swipeStartX = -1;
+        private int swipeStartY;
+        /** Latest finger position and time, and its speed rightwards in pixels per millisecond. */
+        private int swipeX;
+        private long swipeTime;
+        private float swipeSpeed;
+        /** This gesture turned (or began turning) a page, so it isn't also a tap on what's under it. */
+        private boolean swiped;
+
+        boolean swipedThisGesture() {
+            return swiped;
+        }
+
+        /**
+         * Turns the page under a sideways swipe. Returns true while the swipe is a page turn; an
+         * up-and-down movement, or a swipe past the first or last page, isn't one.
+         */
+        private boolean swipePage(int x, int y) {
+            if (swipeStartX < 0) return false;
+            long now = System.currentTimeMillis();
+            if (now > swipeTime) {
+                swipeSpeed = (float) (x - swipeX) / (now - swipeTime);
+                swipeX = x;
+                swipeTime = now;
+            }
+            int dx = x - swipeStartX;
+            if (turn == null) {
+                int dy = Math.abs(y - swipeStartY);
+                int slop = Display.getInstance().convertToPixels(SWIPE_SLOP_MM);
+                if (dy > slop && dy > Math.abs(dx)) {
+                    swipeStartX = -1; // up and down: not a page turn
+                    return false;
+                }
+                if (Math.abs(dx) < slop || Math.abs(dx) < 2 * dy) return false; // not sure yet
+                boolean rightward = dx > 0;
+                if (!beginTurn(rightward == NEXT_PAGE_FROM_LEFT)) {
+                    swipeStartX = -1; // no page that way
+                    return false;
+                }
+                swiped = true;
+                swipeStartX = x; // follow the finger from here, so the page doesn't jump
+            }
+            dragTurn(x - swipeStartX);
+            return true;
+        }
+
+        /** Finger lifted: finish the turn if it went far enough or fast enough, else spring back. */
+        private void releaseSwipe() {
+            if (swipeStartX < 0 || turn == null) {
+                swipeStartX = -1;
+                return;
+            }
+            swipeStartX = -1;
+            boolean far = turn.offset > scroller.getWidth() * TURN_COMMIT_FRACTION;
+            boolean flung = swipeSpeed * turn.direction > TURN_FLING_SPEED
+                    && System.currentTimeMillis() - swipeTime < 100;
+            boolean flungBack = swipeSpeed * turn.direction < -TURN_FLING_SPEED;
+            releaseTurn((far || flung) && !flungBack);
         }
 
         /**
@@ -961,10 +1474,17 @@ public class SiddurChatGPT extends Lifecycle {
             if (x.length < 2) {
                 endPinch();
                 if (pulledFromEdge(x[0], y[0])) return;
+                swipePage(x[0], y[0]);
+                // Passed on even during a turn (the text doesn't scroll in paged mode), so the
+                // toolbar's own edge swipe and the components' press tracking still work.
                 super.pointerDragged(x, y);
                 return;
             }
             edgeStartX = -1; // two fingers: a pinch, not a pull
+            if (swipeStartX >= 0) {
+                swipeStartX = -1; // nor a page turn
+                if (turn != null && turn.motion == null) finishTurn();
+            }
             double dx = x[1] - x[0];
             double dy = y[1] - y[0];
             double distance = Math.sqrt(dx * dx + dy * dy);
@@ -998,6 +1518,7 @@ public class SiddurChatGPT extends Lifecycle {
         public void pointerReleased(int x, int y) {
             edgeStartX = -1;
             endPinch();
+            releaseSwipe();
             super.pointerReleased(x, y);
         }
 
@@ -1125,11 +1646,21 @@ public class SiddurChatGPT extends Lifecycle {
             body = new SpanLabel(text);
             body.setHidden(true);
             header.addActionListener(e -> {
+                Form f = getComponentForm();
+                // A swipe that started on the arrow turned the page; it wasn't a tap.
+                if (f instanceof PinchZoomForm && ((PinchZoomForm) f).swipedThisGesture()) return;
                 boolean open = body.isHidden();
                 body.setHidden(!open);
                 header.setText(open ? "▾" : "▸");
-                Form f = getComponentForm();
-                if (f != null) f.animateLayout(150);
+                if (f == null) return;
+                if (paged) {
+                    // The page now holds more or fewer lines; re-fit it rather than animate.
+                    f.revalidate();
+                    pageBottom = pageEnd(scroller.getScrollY());
+                    scroller.repaint();
+                } else {
+                    f.animateLayout(150);
+                }
             });
             addAll(header, body);
             applyFontSize(fontSize);
