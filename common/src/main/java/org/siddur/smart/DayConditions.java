@@ -64,7 +64,7 @@ public final class DayConditions {
     private static final Set<String> warnedUnknown = new HashSet<>();
 
     /** Content is highlighted for this many days, counting the day its condition starts. */
-    public static final int HIGHLIGHT_DAYS = 15;
+    public static final int HIGHLIGHT_DAYS = 30;
 
     private final Set<String> active;
     /** Active conditions that began within the last {@link #HIGHLIGHT_DAYS} days. */
