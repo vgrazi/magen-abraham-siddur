@@ -9,7 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $root       = $PSScriptRoot
-$gradleDir  = Join-Path $root 'android\target\siddur-chatgpt-android-1.0-SNAPSHOT-android-source'
+$gradleDir  = Join-Path $root 'android\target\magen-abraham-siddur-android-1.0-SNAPSHOT-android-source'
 $jdk21      = 'C:\Program Files\Java\jdk-21'
 $sdk        = 'C:\Users\vgraz\AppData\Local\Android\Sdk'
 $adb        = Join-Path $sdk 'platform-tools\adb.exe'

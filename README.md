@@ -12,7 +12,7 @@ Install JDK 11–25 and Maven 3.6+. From this directory, run `mvn -pl common cn1
 
 Native Android and iOS builds are submitted from the project root with `mvn cn1:buildAndroid` and `mvn cn1:buildIos`. They require a Codename One account/build service configuration; iOS native compilation is performed by Codename One's Mac build service.
 
-Maven `validate` succeeds. A full package/compile could not complete in the creation environment because its Java trust store rejected the Codename One Maven repository certificate. Rerun `mvn -DskipTests package` after Maven can access the repository. To use the originally requested location, copy this `magen-abraham-siddur` folder to `C:\ideaProjects\siddur-chatgpt`.
+Maven `validate` succeeds. A full package/compile could not complete in the creation environment because its Java trust store rejected the Codename One Maven repository certificate. Rerun `mvn -DskipTests package` after Maven can access the repository. To use the originally requested location, copy this `magen-abraham-siddur` folder to `C:\ideaProjects\magen-abraham-siddur`.
 
 ## Starter behavior
 

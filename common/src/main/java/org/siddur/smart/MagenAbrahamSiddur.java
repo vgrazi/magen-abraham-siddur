@@ -41,7 +41,7 @@ import java.util.TimeZone;
  * Shows the prayer content that applies on the current Hebrew day (see {@link DayConditions}
  * for which tags are recognised and {@link HalachicDay} for the sunset day boundary).
  */
-public class SiddurChatGPT extends Lifecycle {
+public class MagenAbrahamSiddur extends Lifecycle {
     private static final String FONT_KEY = "siddur.fontSize";
     private static final int MIN_FONT = 18;
     /** The maximum size never drops below this, even on a narrow screen. */
