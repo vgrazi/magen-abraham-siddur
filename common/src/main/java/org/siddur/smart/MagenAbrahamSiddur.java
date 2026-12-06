@@ -723,6 +723,43 @@ public class MagenAbrahamSiddur extends Lifecycle {
         int appliedSize();
     }
 
+    /**
+     * Whether a word has no letters or digits (e.g. a lone ")" or ":"). Words are drawn one at a
+     * time, and Android lays out such a word left to right since nothing in it says otherwise,
+     * so a closing ")" came out shaped like an opening one. Hebrew punctuation (maqaf, sof pasuq,
+     * geresh, gershayim) counts as neutral; any other non-ASCII character as a letter.
+     */
+    private static boolean isNeutral(String word) {
+        for (int i = 0; i < word.length(); i++) {
+            char c = word.charAt(i);
+            if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return false;
+            if (c >= 0x80 && c != '־' && c != '׃' && c != '׳' && c != '״') return false;
+        }
+        return true;
+    }
+
+    /**
+     * A neutral word as it appears in right-to-left text, ready to be drawn left to right: its
+     * characters in reverse order, with brackets mirrored (as the Unicode bidi rules do).
+     */
+    private static String asRightToLeft(String word) {
+        StringBuilder sb = new StringBuilder(word.length());
+        for (int i = word.length() - 1; i >= 0; i--) {
+            char c = word.charAt(i);
+            switch (c) {
+                case '(': c = ')'; break;
+                case ')': c = '('; break;
+                case '[': c = ']'; break;
+                case ']': c = '['; break;
+                case '<': c = '>'; break;
+                case '>': c = '<'; break;
+                default: break;
+            }
+            sb.append(c);
+        }
+        return sb.toString();
+    }
+
     /** The second line of each Hebrew paragraph starts this many letters in from the right. */
     private static final int INDENT_CHARS = 5;
     /** The letter whose width counts as one character for {@link #INDENT_CHARS}. */
@@ -795,6 +832,7 @@ public class MagenAbrahamSiddur extends Lifecycle {
                     boolean isSmall = inBraces || opens;
                     inBraces = isSmall && !closes;
                     if (word.length() == 0) continue;
+                    if (isNeutral(word)) word = asRightToLeft(word);
                     w.add(word);
                     r.add(Boolean.TRUE.equals(redParts.get(i)));
                     sm.add(isSmall);
