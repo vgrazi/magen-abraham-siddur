@@ -111,6 +111,7 @@ public class MagenAbrahamSiddur extends Lifecycle {
 
     @Override
     public void runApp() {
+        idleFrameRate = Display.getInstance().getFrameRate();
         Object storedSize = Storage.getInstance().readObject(FONT_KEY);
         fontSize = storedSize instanceof Integer ? (Integer) storedSize : DEFAULT_FONT;
         paged = !"scroll".equals(Storage.getInstance().readObject(LAYOUT_KEY));
@@ -134,8 +135,12 @@ public class MagenAbrahamSiddur extends Lifecycle {
         scroller.setScrollVisible(!paged);
         // Only noted here: resizing waits until the text is still (see SCROLL_SETTLE_MS).
         scroller.addScrollListener((x, y, oldX, oldY) -> {
-            if (adjustingLayout) return;
+            // Codename One also reports "scrolls" to the same place for a second or so after a
+            // fling comes to rest; they aren't movement, so the text counts as still.
+            if (adjustingLayout || (x == oldX && y == oldY)) return;
             lastScrollMillis = System.currentTimeMillis();
+            textMoving(); // also covers a fling carrying on after the finger lifts
+            schedulePrerender(SCROLL_SETTLE_MS); // draw ahead once the text stops
             // Moved by something other than a page turn (e.g. a mouse wheel in the simulator).
             if (paged && turn == null) {
                 pageBottom = pageEnd(y);
@@ -220,6 +225,9 @@ public class MagenAbrahamSiddur extends Lifecycle {
     @Override
     public void stop() {
         if (doNotDisturb != null) doNotDisturb.restore();
+        restoreFrameRate();
+        // Frees the text pictures while in the background; the text on screen is drawn again on return.
+        if (content != null) releaseTextCache();
         super.stop();
     }
 
@@ -277,6 +285,7 @@ public class MagenAbrahamSiddur extends Lifecycle {
         com.codename1.io.Log.p("Hebrew day: " + status);
         abortTurn();
         pageHistory.clear();
+        releaseTextCache();
         content.removeAll();
         addContent(content, conditions);
         boolean newService = !service.equals(shownService);
@@ -286,6 +295,7 @@ public class MagenAbrahamSiddur extends Lifecycle {
         // A different service starts at the top; a same-service rebuild (e.g. at sunset) keeps the place.
         if (newService) scroller.scrollTo(0);
         if (paged) showPage(pageStartAt(scroller.getScrollY()), -1);
+        else schedulePrerender(SCROLL_SETTLE_MS);
     }
 
     /** The service whose content is currently laid out. */
@@ -372,6 +382,7 @@ public class MagenAbrahamSiddur extends Lifecycle {
      * top opens a calendar to pick another day.
      */
     private void showZmanim() {
+        restoreFrameRate(); // its timer belongs to the main form, which stops ticking here
         final double lat = simulator.isEnabled() ? simulator.latitude() : latitude;
         final double lon = simulator.isEnabled() ? simulator.longitude() : longitude;
         final TimeZone zone = simulator.isEnabled() ? simulator.timeZone() : TimeZone.getDefault();
@@ -728,6 +739,11 @@ public class MagenAbrahamSiddur extends Lifecycle {
      * Drawn directly because Codename One's text components can't justify. Word widths are
      * measured once per font size and lines re-broken only when the width or size changes; only
      * the lines inside the clip are drawn.
+     * <p>
+     * Drawing word by word is too slow to repeat on every frame of a scroll (on Android each word
+     * is a separate recorded drawing operation), so when scrolling vertically the text is drawn
+     * once into pictures of a few lines each ("chunks", see {@link #TEXT_CHUNKS_PER_SCREEN}) and
+     * the pictures are drawn after that. See {@link #useTextCache} for when it draws directly.
      */
     private final class HebrewParagraph extends Component implements Resizable {
         private final String[] words;
@@ -742,6 +758,12 @@ public class MagenAbrahamSiddur extends Lifecycle {
         private int lineCount;
         /** Inner width the lines were broken for; -1 when they must be broken again. */
         private int wrappedWidth = -1;
+        /** Lines per cached picture; set when the lines are broken. */
+        private int chunkRows = 1;
+        /** Cached pictures of the lines, {@link #chunkRows} per picture; null entries not drawn yet. */
+        private Image[] chunks;
+        /** Pixels held in {@link #chunks}, counted in {@link #textCachePixels}. */
+        private long chunkPixels;
 
         /** {@code parts} in reading order, each drawn red if the matching {@code redParts} entry is true. */
         HebrewParagraph(List<String> parts, List<Boolean> redParts) {
@@ -777,6 +799,7 @@ public class MagenAbrahamSiddur extends Lifecycle {
             font = base.derive(size, Font.STYLE_PLAIN);
             widths = null; // measured when next laid out
             wrappedWidth = -1;
+            releaseChunks();
             setShouldCalcPreferredSize(true);
             repaint();
         }
@@ -795,6 +818,8 @@ public class MagenAbrahamSiddur extends Lifecycle {
             measure();
             if (inner == wrappedWidth) return;
             wrappedWidth = inner;
+            releaseChunks();
+            chunkRows = Math.max(1, Display.getInstance().getDisplayHeight() / TEXT_CHUNKS_PER_SCREEN / rowHeight);
             if (lineStarts.length < words.length) lineStarts = new int[words.length];
             lineCount = 0;
             int i = 0;
@@ -862,15 +887,130 @@ public class MagenAbrahamSiddur extends Lifecycle {
 
         @Override
         public void paint(Graphics g) {
-            if (font == null || words.length == 0) return;
-            Style s = getStyle();
-            int inner = innerWidth(getWidth());
-            wrap(inner);
-            g.setFont(font);
-            int right = getX() + getWidth() - s.getPaddingRightNoRTL();
-            int top = getY() + s.getPaddingTop();
+            if (font == null || words.length == 0 || getWidth() <= 0) return;
+            wrap(innerWidth(getWidth()));
             int clipTop = g.getClipY();
             int clipBottom = clipTop + g.getClipHeight();
+            if (!useTextCache()) {
+                drawRows(g, getX(), getY(), clipTop, clipBottom);
+                return;
+            }
+            int count = chunkCount();
+            for (int k = 0; k < count; k++) {
+                int top = getY() + chunkTop(k);
+                if (getY() + chunkBottom(k) <= clipTop) continue;
+                if (top >= clipBottom) break;
+                g.drawImage(chunkImage(k), getX(), top);
+            }
+        }
+
+        private int chunkCount() {
+            return (lineCount + chunkRows - 1) / chunkRows;
+        }
+
+        /** Top of picture {@code k}, relative to the top of this paragraph; the first takes in the padding. */
+        private int chunkTop(int k) {
+            return k == 0 ? 0 : getStyle().getPaddingTop() + k * chunkRows * rowHeight;
+        }
+
+        /**
+         * Bottom of picture {@code k}, relative to the top of this paragraph. The last reaches half
+         * a line below the text, for marks under the last line; the blank line after the paragraph
+         * isn't stored.
+         */
+        private int chunkBottom(int k) {
+            int top = getStyle().getPaddingTop();
+            if (k < chunkCount() - 1) return top + (k + 1) * chunkRows * rowHeight;
+            return Math.min(getHeight(), top + lineCount * rowHeight + rowHeight / 2);
+        }
+
+        /** Picture {@code k} of the text, drawn now if it isn't cached. */
+        private Image chunkImage(int k) {
+            int count = chunkCount();
+            if (chunks == null || chunks.length != count) {
+                releaseChunks();
+                chunks = new Image[count];
+            }
+            Image img = chunks[k];
+            if (img != null) return img;
+            int top = chunkTop(k);
+            int w = getWidth();
+            int h = Math.max(1, chunkBottom(k) - top);
+            img = Image.createImage(w, h, 0xff000000 | PAGE_COLOR);
+            Graphics ig = img.getGraphics();
+            ig.setAntiAliased(true);
+            ig.setAntiAliasedText(true);
+            // The lines just outside the picture are drawn too, clipped by its edges: marks above and
+            // below the letters (lamed, holam, dagesh under the line) reach into neighbouring lines.
+            drawRows(ig, 0, -top, -rowHeight, h + rowHeight);
+            chunks[k] = img;
+            if (chunkPixels == 0) cachedParagraphs.add(this);
+            long pixels = (long) w * h;
+            chunkPixels += pixels;
+            textCachePixels += pixels;
+            trimTextCache();
+            return img;
+        }
+
+        /** Draws any pictures not yet cached for the part of this paragraph inside content-space {@code from}..{@code to}. */
+        boolean prepareChunks(int paragraphTop, int from, int to, long deadline) {
+            if (font == null || words.length == 0 || getWidth() <= 0) return true;
+            wrap(innerWidth(getWidth()));
+            int count = chunkCount();
+            for (int k = 0; k < count; k++) {
+                if (paragraphTop + chunkBottom(k) <= from) continue;
+                if (paragraphTop + chunkTop(k) >= to) break;
+                if (chunks != null && chunks.length == count && chunks[k] != null) continue;
+                if (System.currentTimeMillis() > deadline) return false;
+                chunkImage(k);
+            }
+            return true;
+        }
+
+        /**
+         * Drops cached pictures lying wholly outside content-space {@code from}..{@code to}
+         * ({@code paragraphTop} is where this paragraph starts). Returns the pixels freed.
+         */
+        long releaseChunksOutside(int paragraphTop, int from, int to) {
+            if (chunks == null) return 0;
+            long freed = 0;
+            for (int k = 0; k < chunks.length; k++) {
+                Image img = chunks[k];
+                if (img == null) continue;
+                int top = paragraphTop + chunkTop(k);
+                if (top < to && top + img.getHeight() > from) continue;
+                freed += (long) img.getWidth() * img.getHeight();
+                chunks[k] = null;
+            }
+            chunkPixels -= freed;
+            textCachePixels -= freed;
+            if (chunkPixels <= 0) {
+                chunkPixels = 0;
+                chunks = null;
+                cachedParagraphs.remove(this);
+            }
+            return freed;
+        }
+
+        /** Drops all the cached pictures (the text changed, or they're no longer needed). */
+        void releaseChunks() {
+            chunks = null;
+            if (chunkPixels == 0) return;
+            textCachePixels -= chunkPixels;
+            chunkPixels = 0;
+            cachedParagraphs.remove(this);
+        }
+
+        /**
+         * Draws the lines between {@code clipTop} and {@code clipBottom} (in {@code g}'s
+         * coordinates), with this paragraph's top left corner at {@code originX}, {@code originY}.
+         */
+        private void drawRows(Graphics g, int originX, int originY, int clipTop, int clipBottom) {
+            Style s = getStyle();
+            int inner = innerWidth(getWidth());
+            g.setFont(font);
+            int right = originX + getWidth() - s.getPaddingRightNoRTL();
+            int top = originY + s.getPaddingTop();
             int normal = hebrewTextColor();
             for (int line = 0; line < lineCount; line++) {
                 int y = top + line * rowHeight;
@@ -899,6 +1039,119 @@ public class MagenAbrahamSiddur extends Lifecycle {
                 }
             }
         }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Cached pictures of the Hebrew text, so scrolling draws a few pictures per frame instead of
+    // every word (see HebrewParagraph). Memory is the trade-off: TEXT_CACHE_SCREENS screens' worth
+    // of pixels at most, at 4 bytes a pixel (about 10 MB a screen on a 1080x2400 phone).
+
+    /** Each cached picture holds about this fraction of a screen's height of text (1/n). */
+    private static final int TEXT_CHUNKS_PER_SCREEN = 4;
+    /** Most pixels kept in cached pictures, in screens. */
+    private static final float TEXT_CACHE_SCREENS = 3f;
+    /** Text this far (in screens) above and below the screen is drawn ahead while the text is still. */
+    private static final float TEXT_PRERENDER_SCREENS = 0.75f;
+    /**
+     * Over budget, pictures further than this (in screens) from the screen go first. Not less than
+     * {@link #TEXT_PRERENDER_SCREENS}, or drawing ahead would throw away what it just drew.
+     */
+    private static final float TEXT_KEEP_SCREENS = 1f;
+    /** Longest a single round of drawing ahead holds up the app before pausing. */
+    private static final int PRERENDER_SLICE_MS = 12;
+
+    /** Paragraphs holding cached pictures, and the total pixels in them. */
+    private final List<HebrewParagraph> cachedParagraphs = new ArrayList<>();
+    private long textCachePixels;
+    private boolean prerenderScheduled;
+
+    /**
+     * Pictures are used only when scrolling vertically: pages don't move under the finger (a turn
+     * slides snapshots), and the page-end clip relies on drawing exactly the rows above it. Nor
+     * while pinching, when the size changes every few frames and each picture would be drawn once.
+     */
+    private boolean useTextCache() {
+        if (paged) return false;
+        Form form = content.getComponentForm();
+        return !(form instanceof PinchZoomForm && ((PinchZoomForm) form).isPinching());
+    }
+
+    private long textCacheBudget() {
+        Display d = Display.getInstance();
+        return (long) (TEXT_CACHE_SCREENS * d.getDisplayWidth() * d.getDisplayHeight());
+    }
+
+    /** Over budget, drops the pictures furthest from the screen; never those on it. */
+    private void trimTextCache() {
+        if (textCachePixels <= textCacheBudget()) return;
+        int top = scroller.getScrollY();
+        int height = scroller.getHeight();
+        int keep = Math.round(height * TEXT_KEEP_SCREENS);
+        releaseTextOutside(top - keep, top + height + keep);
+        if (textCachePixels > textCacheBudget()) releaseTextOutside(top, top + height);
+    }
+
+    /** Drops pictures wholly outside content-space {@code from}..{@code to}. */
+    private void releaseTextOutside(int from, int to) {
+        // Backwards: a paragraph left with no pictures removes itself from the list.
+        for (int i = cachedParagraphs.size() - 1; i >= 0; i--) {
+            HebrewParagraph p = cachedParagraphs.get(i);
+            p.releaseChunksOutside(content.getY() + p.getY(), from, to);
+        }
+    }
+
+    /** Drops every cached picture (new content, page mode, or the app going to the background). */
+    private void releaseTextCache() {
+        for (int i = cachedParagraphs.size() - 1; i >= 0; i--) cachedParagraphs.get(i).releaseChunks();
+        cachedParagraphs.clear();
+        textCachePixels = 0;
+    }
+
+    private void schedulePrerender(int delayMs) {
+        Form form = content.getComponentForm();
+        if (prerenderScheduled || form == null) return;
+        prerenderScheduled = true;
+        UITimer.timer(Math.max(1, delayMs), false, form, this::prerender);
+    }
+
+    /**
+     * While the text is still, draws the pictures for text just above and below the screen, a
+     * little at a time, so a scroll or fling finds them ready.
+     */
+    private void prerender() {
+        prerenderScheduled = false;
+        if (content.getComponentForm() == null || !useTextCache()) return;
+        if (catchUpScheduled) { // sizes are still changing; catchUp calls again when done
+            return;
+        }
+        long now = System.currentTimeMillis();
+        long sinceScroll = now - lastScrollMillis;
+        if (sinceScroll < SCROLL_SETTLE_MS) {
+            schedulePrerender((int) (SCROLL_SETTLE_MS - sinceScroll));
+            return;
+        }
+        long deadline = now + PRERENDER_SLICE_MS;
+        int top = scroller.getScrollY();
+        int height = scroller.getHeight();
+        int margin = Math.round(height * TEXT_PRERENDER_SCREENS);
+        // Below the screen first, where reading goes; then above.
+        boolean done = prerenderBetween(top, top + height + margin, deadline)
+                && prerenderBetween(top - margin, top, deadline);
+        if (!done) schedulePrerender(CATCH_UP_INTERVAL_MS);
+    }
+
+    /** Draws missing pictures for content-space {@code from}..{@code to}; false if it ran out of time. */
+    private boolean prerenderBetween(int from, int to, long deadline) {
+        for (int i = 0; i < content.getComponentCount(); i++) {
+            Component c = content.getComponentAt(i);
+            int y = content.getY() + c.getY();
+            if (y >= to) break;
+            if (y + c.getHeight() <= from || !(c instanceof HebrewParagraph)) continue;
+            HebrewParagraph p = (HebrewParagraph) c;
+            if (p.appliedSize() != fontSize) continue; // about to be resized (see catchUp)
+            if (!p.prepareChunks(y, from, to, deadline)) return false;
+        }
+        return true;
     }
 
     /**
@@ -1026,6 +1279,46 @@ public class MagenAbrahamSiddur extends Lifecycle {
     /** Components resized per {@link #catchUp} step; adjusted to keep each step under a frame or so. */
     private int catchUpBatch = 2;
 
+    /**
+     * Frames per second while the text moves (scroll, fling, page turn). Codename One draws on its
+     * own timer, not in step with the screen: at its default (~66) on a 120 Hz screen, every fifth
+     * frame came early, so the text moved in uneven steps. Drawing at the screen's rate evens them
+     * out; on a 60 Hz screen the extra frames are just not shown.
+     */
+    private static final int MOVING_FRAME_RATE = 120;
+    /** The text must be still this long before the frame rate drops back, to save battery. */
+    private static final int FRAME_RATE_IDLE_MS = 500;
+    /** Codename One's own frame rate, used while nothing moves; read at startup. */
+    private int idleFrameRate = 66;
+    private boolean fastFrames;
+    private long lastMotionMillis;
+
+    /** The text is moving, or about to (finger down): draw at {@link #MOVING_FRAME_RATE} for now. */
+    private void textMoving() {
+        lastMotionMillis = System.currentTimeMillis();
+        if (fastFrames || mainForm == null) return;
+        fastFrames = true;
+        Display.getInstance().setFramerate(MOVING_FRAME_RATE);
+        UITimer.timer(FRAME_RATE_IDLE_MS, false, mainForm, this::checkFrameRate);
+    }
+
+    /** Drops back to {@link #idleFrameRate} once the text has been still for {@link #FRAME_RATE_IDLE_MS}. */
+    private void checkFrameRate() {
+        if (!fastFrames) return;
+        long still = System.currentTimeMillis() - lastMotionMillis;
+        if (still < FRAME_RATE_IDLE_MS || turn != null) {
+            UITimer.timer((int) Math.max(50, FRAME_RATE_IDLE_MS - still), false, mainForm, this::checkFrameRate);
+            return;
+        }
+        restoreFrameRate();
+    }
+
+    private void restoreFrameRate() {
+        if (!fastFrames) return;
+        fastFrames = false;
+        Display.getInstance().setFramerate(idleFrameRate);
+    }
+
     private void scheduleCatchUp(int delayMs) {
         Form form = content.getComponentForm();
         if (catchUpScheduled || form == null) return;
@@ -1058,7 +1351,10 @@ public class MagenAbrahamSiddur extends Lifecycle {
         long started = System.currentTimeMillis();
         resizeVisible(); // text scrolled into view at the old size goes first
         List<Resizable> batch = nearestStale(catchUpBatch);
-        if (batch.isEmpty()) return;
+        if (batch.isEmpty()) {
+            schedulePrerender(0); // all at the new size: draw the pictures around the screen
+            return;
+        }
         reflowKeepingTop(batch);
         long took = System.currentTimeMillis() - started;
         if (took < 8 && catchUpBatch < 32) catchUpBatch *= 2;
@@ -1152,11 +1448,13 @@ public class MagenAbrahamSiddur extends Lifecycle {
         Form form = scroller.getComponentForm();
         if (form != null) form.revalidate();
         if (on) {
+            releaseTextCache(); // pages are drawn directly (see useTextCache)
             showPage(pageStartAt(top), -1);
         } else {
             pageBottom = -1;
             scroller.scrollTo(top);
             scroller.repaint();
+            schedulePrerender(SCROLL_SETTLE_MS);
         }
     }
 
@@ -1496,6 +1794,7 @@ public class MagenAbrahamSiddur extends Lifecycle {
             boolean scrolling = super.animate();
             PageTurn t = turn;
             if (t == null || t.motion == null) return scrolling;
+            textMoving();
             t.offset = t.motion.getValue();
             if (t.motion.isFinished()) finishTurn();
             return true;
@@ -1599,6 +1898,7 @@ public class MagenAbrahamSiddur extends Lifecycle {
 
         @Override
         public void pointerPressed(int x, int y) {
+            textMoving(); // be at full frame rate from the first movement of the finger
             int width = Display.getInstance().getDisplayWidth();
             // The outermost strip is left to Codename One's own edge swipe (see EDGE_SWIPE_FRACTION).
             int builtIn = width / UIManager.getInstance().getThemeConstant("sideSwipeSensitiveInt", 10);
@@ -1691,6 +1991,7 @@ public class MagenAbrahamSiddur extends Lifecycle {
 
         @Override
         public void pointerDragged(int[] x, int[] y) {
+            textMoving();
             if (x.length < 2) {
                 endPinch();
                 if (pulledFromEdge(x[0], y[0])) return;

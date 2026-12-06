@@ -4,7 +4,16 @@
     <modelVersion>4.0.0</modelVersion>
     <parent><groupId>org.siddur</groupId><artifactId>magen-abraham-siddur</artifactId><version>1.0-SNAPSHOT</version></parent>
     <artifactId>magen-abraham-siddur-android</artifactId>
-    <properties><codename1.platform>android</codename1.platform><codename1.projectPlatform>android</codename1.projectPlatform></properties>
+    <properties>
+        <codename1.platform>android</codename1.platform><codename1.projectPlatform>android</codename1.projectPlatform>
+        <!-- Used by the APK profiles below. -->
+        <android.sdk>${env.LOCALAPPDATA}\Android\Sdk</android.sdk>
+        <!-- The generated gradle.properties pins a JDK its Gradle version can't run on; 21 works. -->
+        <android.gradle.jdk>C:\Program Files\Java\jdk-21</android.gradle.jdk>
+        <!-- Java's own truststore rejects HTTPS on this machine; the Windows store works. -->
+        <android.gradle.trust>-Djavax.net.ssl.trustStoreType=Windows-ROOT</android.gradle.trust>
+        <android.gradle.project>${project.build.directory}\${project.build.finalName}-android-source</android.gradle.project>
+    </properties>
     <dependencies>
         <dependency><groupId>org.siddur</groupId><artifactId>magen-abraham-siddur-common</artifactId><version>${project.version}</version></dependency>
         <dependency><groupId>com.codenameone</groupId><artifactId>codenameone-core</artifactId><scope>provided</scope></dependency>
@@ -24,22 +33,26 @@
     </build>
     <profiles>
         <!--
-            Builds the debug APK in one command (Windows), from the project root:
+            Build an APK in one command (Windows), from the project root. Codename One first
+            generates the Gradle project in
+              android\target\magen-abraham-siddur-android-1.0-SNAPSHOT-android-source
+            and Gradle then assembles the APK there.
+
+            Debug APK:
               mvn package -Dcodename1.platform=android -Dcodename1.buildTarget=android-source -Dopen=false -Pandroid-apk
-            Codename One first generates the Gradle project; Gradle then assembles
-              android\target\magen-abraham-siddur-android-1.0-SNAPSHOT-android-source\app\build\outputs\apk\debug\app-debug.apk
+              ...\app\build\outputs\apk\debug\app-debug.apk
+
+            Release APK (optimized and not debuggable, so it runs much faster; use this to judge
+            performance). Signed with the Android debug key, so it installs over the debug APK
+            (adb install -r ...); for the Play Store, pass your own key with the
+            -Dandroid.release.store / .storePassword / .keyAlias / .keyPassword properties below:
+              mvn package -Dcodename1.platform=android -Dcodename1.buildTarget=android-source -Dopen=false -Pandroid-release-apk
+              ...\app\build\outputs\apk\release\app-release.apk
+
             Override the paths below with -Dandroid.sdk=... or -Dandroid.gradle.jdk=... if they move.
         -->
         <profile>
             <id>android-apk</id>
-            <properties>
-                <android.sdk>${env.LOCALAPPDATA}\Android\Sdk</android.sdk>
-                <!-- The generated gradle.properties pins a JDK its Gradle version can't run on; 21 works. -->
-                <android.gradle.jdk>C:\Program Files\Java\jdk-21</android.gradle.jdk>
-                <!-- Java's own truststore rejects HTTPS on this machine; the Windows store works. -->
-                <android.gradle.trust>-Djavax.net.ssl.trustStoreType=Windows-ROOT</android.gradle.trust>
-                <android.gradle.project>${project.build.directory}\${project.build.finalName}-android-source</android.gradle.project>
-            </properties>
             <build><plugins><plugin>
                 <groupId>org.codehaus.mojo</groupId><artifactId>exec-maven-plugin</artifactId>
                 <executions><execution>
@@ -53,6 +66,46 @@
                             <!-- Full path: cmd doesn't always search its working directory for scripts. -->
                             <argument>${android.gradle.project}\gradlew.bat</argument>
                             <argument>assembleDebug</argument>
+                            <argument>-Dorg.gradle.java.home=${android.gradle.jdk}</argument>
+                            <argument>-Dorg.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8 ${android.gradle.trust}</argument>
+                        </arguments>
+                        <environmentVariables>
+                            <ANDROID_HOME>${android.sdk}</ANDROID_HOME>
+                            <JAVA_HOME>${android.gradle.jdk}</JAVA_HOME>
+                            <GRADLE_OPTS>${android.gradle.trust}</GRADLE_OPTS>
+                        </environmentVariables>
+                    </configuration>
+                </execution></executions>
+            </plugin></plugins></build>
+        </profile>
+        <profile>
+            <id>android-release-apk</id>
+            <properties>
+                <!-- The Android debug key (created by Android Studio / the SDK). -->
+                <android.release.store>${user.home}\.android\debug.keystore</android.release.store>
+                <android.release.storePassword>android</android.release.storePassword>
+                <android.release.keyAlias>androiddebugkey</android.release.keyAlias>
+                <android.release.keyPassword>android</android.release.keyPassword>
+            </properties>
+            <build><plugins><plugin>
+                <groupId>org.codehaus.mojo</groupId><artifactId>exec-maven-plugin</artifactId>
+                <executions><execution>
+                    <id>assemble-release-apk</id><phase>package</phase><goals><goal>exec</goal></goals>
+                    <configuration>
+                        <workingDirectory>${android.gradle.project}</workingDirectory>
+                        <executable>cmd</executable>
+                        <arguments>
+                            <argument>/c</argument>
+                            <argument>${android.gradle.project}\gradlew.bat</argument>
+                            <argument>assembleRelease</argument>
+                            <!--
+                                The generated build.gradle's release signing config is a placeholder
+                                ("keyStore", passwords "null"); these replace it for this build.
+                            -->
+                            <argument>-Pandroid.injected.signing.store.file=${android.release.store}</argument>
+                            <argument>-Pandroid.injected.signing.store.password=${android.release.storePassword}</argument>
+                            <argument>-Pandroid.injected.signing.key.alias=${android.release.keyAlias}</argument>
+                            <argument>-Pandroid.injected.signing.key.password=${android.release.keyPassword}</argument>
                             <argument>-Dorg.gradle.java.home=${android.gradle.jdk}</argument>
                             <argument>-Dorg.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8 ${android.gradle.trust}</argument>
                         </arguments>
