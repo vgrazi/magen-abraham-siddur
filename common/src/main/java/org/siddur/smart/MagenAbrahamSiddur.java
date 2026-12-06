@@ -601,7 +601,16 @@ public class MagenAbrahamSiddur extends Lifecycle {
                     // "repeat": n shows a line said several times (e.g. 3) n times over.
                     int times = repeatCount(line.get("repeat"));
                     for (int t = 0; t < times; t++) {
-                        target.add(hebrewLine(text, line.get("substitutions"), conditions, recent));
+                        Component c = hebrewLine(text, line.get("substitutions"), conditions, recent);
+                        // "blankAfter": false runs the next line straight on (e.g. after Adonai sefatai tiftach).
+                        if (isFalse(line.get("blankAfter")) && c instanceof HebrewParagraph) {
+                            ((HebrewParagraph) c).noBlankAfter();
+                        }
+                        // "align": "center" centres the line(s) instead of justifying them.
+                        if ("center".equals(line.get("align")) && c instanceof HebrewParagraph) {
+                            ((HebrewParagraph) c).center();
+                        }
+                        target.add(c);
                     }
                 }
             }
@@ -846,7 +855,7 @@ public class MagenAbrahamSiddur extends Lifecycle {
             int i = 0;
             while (i < words.length) {
                 lineStarts[lineCount] = i;
-                int room = inner - (lineCount == 1 ? indent : 0);
+                int room = inner - (lineCount == 1 && !centered ? indent : 0);
                 int used = widths[i++]; // a line always takes at least one word
                 while (i < words.length && used + space + widths[i] <= room) used += space + widths[i++];
                 lineCount++;
@@ -895,7 +904,25 @@ public class MagenAbrahamSiddur extends Lifecycle {
 
         /** Height of the empty space after the text ({@link #BLANK_LINES_AFTER_PARAGRAPH} lines). */
         int blankAfter() {
-            return font == null ? 0 : BLANK_LINES_AFTER_PARAGRAPH * font.getHeight();
+            return font == null || !blankLineAfter ? 0 : BLANK_LINES_AFTER_PARAGRAPH * font.getHeight();
+        }
+
+        /** False when the content says {@code "blankAfter": false}: the next line follows directly. */
+        private boolean blankLineAfter = true;
+
+        void noBlankAfter() {
+            blankLineAfter = false;
+            setShouldCalcPreferredSize(true);
+        }
+
+        /** Set by {@code "align": "center"}: every line centred at normal spacing, none indented or justified. */
+        private boolean centered;
+
+        void center() {
+            centered = true;
+            wrappedWidth = -1; // the second line no longer loses the indent
+            releaseChunks();
+            setShouldCalcPreferredSize(true);
         }
 
         /** Content-space tops of the lines, for splitting the paragraph between pages. */
@@ -1040,15 +1067,16 @@ public class MagenAbrahamSiddur extends Lifecycle {
                 if (y >= clipBottom) break;
                 int from = lineStarts[line];
                 int to = line + 1 < lineCount ? lineStarts[line + 1] : words.length;
-                int lineIndent = line == 1 ? indent : 0;
+                int lineIndent = line == 1 && !centered ? indent : 0;
                 int gaps = to - from - 1;
+                int used = Math.max(0, gaps) * space;
+                for (int k = from; k < to; k++) used += widths[k];
                 int extra = 0;
-                if (line < lineCount - 1 && gaps > 0) {
-                    int used = gaps * space;
-                    for (int k = from; k < to; k++) used += widths[k];
+                if (!centered && line < lineCount - 1 && gaps > 0) {
                     extra = Math.max(0, inner - lineIndent - used);
                 }
-                int x = right - lineIndent;
+                // Centred: start half the leftover room in from the right.
+                int x = right - lineIndent - (centered ? Math.max(0, inner - used) / 2 : 0);
                 for (int k = from; k < to; k++) {
                     x -= widths[k];
                     g.setColor(red[k] ? HIGHLIGHT_COLOR : normal);
@@ -2155,6 +2183,11 @@ public class MagenAbrahamSiddur extends Lifecycle {
      */
     private static boolean isTrue(Object value) {
         return Boolean.TRUE.equals(value) || "true".equals(value);
+    }
+
+    /** A JSON {@code false} (either form, see {@link #isTrue}); a missing value isn't false. */
+    private static boolean isFalse(Object value) {
+        return Boolean.FALSE.equals(value) || "false".equals(value);
     }
 
     /** Upper bound for a line's {@code "repeat"}, so a typo in the content can't flood the screen. */
