@@ -29,7 +29,6 @@ import com.codename1.ui.plaf.Style;
 import com.codename1.ui.plaf.UIManager;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.Reader;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Date;
@@ -69,9 +68,19 @@ public class MagenAbrahamSiddur extends Lifecycle {
     private static final int PAGE_COLOR = 0xffffff;
     /** Blank space below the last line of text, in millimeters. */
     private static final float BOTTOM_SPACE_MM = 20;
-    private Map<String, Object> contentRoot;
-    /** The prayer text: one child per line or instruction dropdown. */
+    /**
+     * Blank space, in millimeters, between the text and the left and right edges of the screen,
+     * and (when turning pages) between the last line of a page and the bottom edge.
+     */
+    private static final float PAGE_MARGIN_MM = 3;
+    /** The prayers listed in the drawer, in order (from {@link #PRAYERS_FILE}). */
+    private List<Map<?, ?>> prayers;
+    /** Shared prayers by id (from {@link #SHARED_FILE}), pulled in by a section's {@code "include"}. */
+    private final java.util.HashMap<String, Map<?, ?>> sharedPrayers = new java.util.HashMap<>();
+    /** The prayer text: one child per Hebrew line or block of English instructions. */
     private Container content;
+    /** Set when a Hebrew paragraph re-wraps mid-layout; {@link Scroller#laidOut} then lays out again. */
+    private boolean paragraphsRewrapped;
     /** Scrolls {@link #content}; resized near what is showing first (see {@link #resizeVisible}, {@link #catchUp}). */
     private Scroller scroller;
     private HalachicDay currentDay;
@@ -83,14 +92,20 @@ public class MagenAbrahamSiddur extends Lifecycle {
     private volatile String locationSource = "default — " + DEFAULT_LOCATION_NAME;
 
     /**
-     * The prayer services in the side drawer. A prayer or section in the JSON can carry
-     * {@code "services": ["shacharit", "mincha"]} (or a single string) to appear only in those
-     * services; content without the tag appears in all of them.
+     * Content files (Codename One flattens resources on device builds, so they live at the
+     * resources root). Each prayer in {@link #PRAYERS_FILE} gets a drawer entry and is shown on its
+     * own. {@link #SHARED_FILE} holds prayers used inside several of them (the Amidah); a section
+     * {@code {"include": "amidah"}} is replaced by that prayer's sections.
      */
-    private static final String SHACHARIT = "shacharit", MINCHA = "mincha", ARBIT = "arbit";
-    private static final String[] SERVICE_IDS = {SHACHARIT, MINCHA, ARBIT};
-    private static final String[] SERVICE_NAMES = {"Shacharit", "Mincha", "Arbit"};
-    /** The service on screen; null until picked from the time of day (see {@link #serviceForNow}). */
+    private static final String PRAYERS_FILE = "/magen-abraham-minhah-arbit.json";
+    private static final String SHARED_FILE = "/magen-abraham.json";
+    /**
+     * Prayer ids, which double as service ids: a section in the JSON can carry
+     * {@code "services": ["shacharit", "mincha"]} (or a single string) to appear only in those
+     * prayers; content without the tag appears in all of them.
+     */
+    private static final String MINCHA = "mincha", ARBIT = "arbit";
+    /** Id of the prayer on screen; null until picked from the time of day (see {@link #serviceForNow}). */
     private String service;
     private Form mainForm;
 
@@ -109,6 +124,8 @@ public class MagenAbrahamSiddur extends Lifecycle {
         // Extra room below the last line so the end of the text isn't flush with the screen edge.
         content.getAllStyles().setPaddingUnit(Style.UNIT_TYPE_DIPS);
         content.getAllStyles().setPaddingBottom(BOTTOM_SPACE_MM);
+        content.getAllStyles().setPaddingLeft(PAGE_MARGIN_MM);
+        content.getAllStyles().setPaddingRight(PAGE_MARGIN_MM);
         // The text scrolls in its own container rather than the form's content pane, because
         // reflowKeepingTop() needs to set the scroll position, which Codename One only allows from
         // inside the scrolling component.
@@ -128,12 +145,17 @@ public class MagenAbrahamSiddur extends Lifecycle {
         form.add(BorderLayout.CENTER, scroller);
         form.add(BorderLayout.NORTH, buildDateBar());
 
-        contentRoot = loadContent();
+        loadContent();
         simulator = new Simulator();
         mainForm = form;
-        for (int i = 0; i < SERVICE_IDS.length; i++) {
-            final String id = SERVICE_IDS[i];
-            form.getToolbar().addCommandToSideMenu(SERVICE_NAMES[i], null, evt -> selectService(id));
+        for (Map<?, ?> prayer : prayers) {
+            final String id = asString(prayer.get("id"));
+            if (id == null) continue;
+            form.getToolbar().addCommandToSideMenu(serviceName(id), null, evt -> {
+                // Lay out the prayer first, then close: the slide reveals it without stalling mid-way.
+                selectService(id);
+                form.getToolbar().closeSideMenu();
+            });
         }
         form.getToolbar().addCommandToSideMenu("Zmanim", null, evt -> showZmanim());
         form.getToolbar().addCommandToOverflowMenu("Simulator", null,
@@ -162,8 +184,21 @@ public class MagenAbrahamSiddur extends Lifecycle {
 
         form.show();
         refreshDay(true);
+        openDrawer();
         // Re-check once a minute so the content switches over at sunset while the app is open.
         UITimer.timer(60000, true, form, () -> refreshDay(false));
+    }
+
+    /**
+     * Opens the prayer drawer over the prayer picked for the time of day. Deferred so the form has
+     * finished showing first.
+     */
+    private void openDrawer() {
+        Display.getInstance().callSerially(() -> {
+            if (mainForm != null && !mainForm.getToolbar().isSideMenuShowing()) {
+                mainForm.getToolbar().openSideMenu();
+            }
+        });
     }
 
     /** Silences notifications while the app is in the foreground (Android only). */
@@ -176,6 +211,7 @@ public class MagenAbrahamSiddur extends Lifecycle {
         if (resuming) {
             service = null; // coming back later: pick the service for the new time of day
             refreshDay(true);
+            openDrawer();
         }
         // Also covers coming back from the settings screen: access is now granted, so it turns on.
         if (doNotDisturb != null) doNotDisturb.turnOn();
@@ -242,7 +278,7 @@ public class MagenAbrahamSiddur extends Lifecycle {
         abortTurn();
         pageHistory.clear();
         content.removeAll();
-        addContent(content, contentRoot, conditions);
+        addContent(content, conditions);
         boolean newService = !service.equals(shownService);
         shownService = service;
         Form form = content.getComponentForm();
@@ -267,20 +303,26 @@ public class MagenAbrahamSiddur extends Lifecycle {
         if (mainForm != null) mainForm.setTitle(serviceName(id));
     }
 
-    private static String serviceName(String id) {
-        for (int i = 0; i < SERVICE_IDS.length; i++) {
-            if (SERVICE_IDS[i].equals(id)) return SERVICE_NAMES[i];
-        }
-        return id;
+    /** The prayer's {@code "name"} from the content file, else its id. */
+    private String serviceName(String id) {
+        Map<?, ?> prayer = prayerById(id);
+        String name = prayer == null ? null : asString(prayer.get("name"));
+        return name != null ? name : id;
     }
 
-    /** Arbit from shkia until alot, Shacharit until hatzot, then Mincha. */
+    private Map<?, ?> prayerById(String id) {
+        for (Map<?, ?> prayer : prayers) {
+            if (id != null && id.equals(prayer.get("id"))) return prayer;
+        }
+        return null;
+    }
+
+    /** Arbit from shkia until alot, otherwise Mincha (there is no Shacharit content yet). */
     private String serviceForNow() {
         long now = nowMillis();
         Zmanim z = zmanimFor(now);
-        if (z.hatzotGra < 0) return SHACHARIT; // sun does not rise and set today (polar regions)
-        if (now >= z.shkia || now < z.alot) return ARBIT;
-        return now < z.hatzotGra ? SHACHARIT : MINCHA;
+        if (z.hatzotGra < 0) return MINCHA; // sun does not rise and set today (polar regions)
+        return now >= z.shkia || now < z.alot ? ARBIT : MINCHA;
     }
 
     /** The moment the app treats as now: the simulator's, else the real time. */
@@ -485,49 +527,73 @@ public class MagenAbrahamSiddur extends Lifecycle {
      * Hebrew included because of the date is drawn in {@link #HIGHLIGHT_COLOR} for the first
      * {@link DayConditions#HIGHLIGHT_DAYS} days its condition applies.
      */
-    private void addContent(Container target, Map<String, Object> root, DayConditions conditions) {
-        List<?> prayers = root == null ? null : asList(root.get("prayers"));
-        if (prayers == null || prayers.isEmpty()) {
+    private void addContent(Container target, DayConditions conditions) {
+        Map<?, ?> prayer = prayerById(service);
+        if (prayer == null) {
             target.add(hebrewLabel("[PLACEHOLDER: user-provided Hebrew content goes here]"));
             return;
         }
-        for (Object p : prayers) {
-            if (!(p instanceof Map)) continue;
-            Map<?, ?> prayer = (Map<?, ?>) p;
-            if (!inService(prayer.get("services")) || !conditions.shouldShow(prayer.get("conditional"))) continue;
-            boolean prayerRecent = conditions.isRecent(prayer.get("conditional"));
+        if (inService(prayer.get("services")) && conditions.shouldShow(prayer.get("conditional"))) {
             addEnglish(target, asString(prayer.get("instruction")));
+            addSections(target, asList(prayer.get("sections")), conditions,
+                    conditions.isRecent(prayer.get("conditional")), 0);
+        }
+        if (target.getComponentCount() == 0) {
+            target.add(hebrewLabel("[PLACEHOLDER: no " + serviceName(service) + " content yet]"));
+        }
+    }
 
-            List<?> sections = asList(prayer.get("sections"));
-            if (sections == null) continue;
-            for (Object s : sections) {
-                if (!(s instanceof Map)) continue;
-                Map<?, ?> section = (Map<?, ?>) s;
-                if (!inService(section.get("services")) || !conditions.shouldShow(section.get("conditional"))) {
+    /** Guards against an include that (directly or not) includes itself. */
+    private static final int MAX_INCLUDE_DEPTH = 4;
+
+    /**
+     * Adds the sections that apply today. A section {@code {"include": "<id>"}} is replaced by the
+     * sections of that shared prayer; its own {@code services} / {@code conditional} tags, if any,
+     * apply to everything it pulls in.
+     */
+    private void addSections(Container target, List<?> sections, DayConditions conditions,
+                             boolean parentRecent, int depth) {
+        if (sections == null) return;
+        for (Object s : sections) {
+            if (!(s instanceof Map)) continue;
+            Map<?, ?> section = (Map<?, ?>) s;
+            if (!inService(section.get("services")) || !conditions.shouldShow(section.get("conditional"))) {
+                continue;
+            }
+            boolean sectionRecent = parentRecent || conditions.isRecent(section.get("conditional"));
+            addEnglish(target, asString(section.get("instruction")));
+
+            String include = asString(section.get("include"));
+            if (include != null) {
+                Map<?, ?> shared = sharedPrayers.get(include);
+                if (shared == null || depth >= MAX_INCLUDE_DEPTH) {
+                    com.codename1.io.Log.p("Content: can't include \"" + include + "\"");
                     continue;
                 }
-                boolean sectionRecent = prayerRecent || conditions.isRecent(section.get("conditional"));
-                addEnglish(target, asString(section.get("instruction")));
+                addEnglish(target, asString(shared.get("instruction")));
+                addSections(target, asList(shared.get("sections")), conditions, sectionRecent, depth + 1);
+                continue;
+            }
 
-                List<?> lines = asList(section.get("lines"));
-                if (lines == null) continue;
-                for (Object l : lines) {
-                    if (!(l instanceof Map)) continue;
-                    Map<?, ?> line = (Map<?, ?>) l;
-                    if (!conditions.shouldShow(line.get("conditional"))) continue;
-                    String text = asString(line.get("text"));
-                    if (text == null) continue;
-                    if (isTrue(line.get("instruction"))) {
-                        addEnglish(target, text);
-                    } else {
-                        boolean recent = sectionRecent || conditions.isRecent(line.get("conditional"));
+            List<?> lines = asList(section.get("lines"));
+            if (lines == null) continue;
+            for (Object l : lines) {
+                if (!(l instanceof Map)) continue;
+                Map<?, ?> line = (Map<?, ?>) l;
+                if (!conditions.shouldShow(line.get("conditional"))) continue;
+                String text = asString(line.get("text"));
+                if (text == null) continue;
+                if (isTrue(line.get("instruction"))) {
+                    addEnglish(target, text);
+                } else {
+                    boolean recent = sectionRecent || conditions.isRecent(line.get("conditional"));
+                    // "repeat": n shows a line said several times (e.g. 3) n times over.
+                    int times = repeatCount(line.get("repeat"));
+                    for (int t = 0; t < times; t++) {
                         target.add(hebrewLine(text, line.get("substitutions"), conditions, recent));
                     }
                 }
             }
-        }
-        if (target.getComponentCount() == 0) {
-            target.add(hebrewLabel("[PLACEHOLDER: no " + serviceName(service) + " content yet]"));
         }
     }
 
@@ -547,34 +613,35 @@ public class MagenAbrahamSiddur extends Lifecycle {
     }
 
     /**
-     * Adds an English instruction. Instructions that come one after another (with no Hebrew
-     * between them) share a single dropdown rather than each getting its own arrow.
+     * Adds an English instruction, always shown. Instructions that come one after another (with
+     * no Hebrew between them) share one block, each on its own line.
      */
     private void addEnglish(Container target, String text) {
         if (text == null || text.trim().isEmpty()) return;
-        int count = target.getComponentCount();
-        Component last = count == 0 ? null : target.getComponentAt(count - 1);
-        if (last instanceof InstructionDropdown) {
-            ((InstructionDropdown) last).append(text);
+        if (isSpeakerCue(text)) {
+            target.add(new SpeakerLabel(text.trim()));
             return;
         }
-        target.add(new InstructionDropdown(text));
+        int count = target.getComponentCount();
+        Component last = count == 0 ? null : target.getComponentAt(count - 1);
+        if (last instanceof InstructionText) {
+            ((InstructionText) last).append(text);
+            return;
+        }
+        target.add(new InstructionText(text));
     }
 
-    private PlaceholderLabel hebrewLabel(String text) {
+    private HebrewParagraph hebrewLabel(String text) {
         return hebrewLabel(text, false);
     }
 
-    /** A centred Hebrew line; {@code highlight} draws it in {@link #HIGHLIGHT_COLOR}. */
-    private PlaceholderLabel hebrewLabel(String text, boolean highlight) {
-        PlaceholderLabel label = new PlaceholderLabel(text);
-        if (highlight) label.getTextAllStyles().setFgColor(HIGHLIGHT_COLOR);
-        label.setRTL(true);
-        label.getTextComponent().setRTL(true);
-        label.getTextAllStyles().setAlignment(Component.CENTER);
-        label.setTextBlockAlign(Component.CENTER);
-        label.getAllStyles().setPadding(3, 3, 2, 2);
-        return label;
+    /** A Hebrew paragraph in one colour; {@code highlight} draws it in {@link #HIGHLIGHT_COLOR}. */
+    private HebrewParagraph hebrewLabel(String text, boolean highlight) {
+        List<String> parts = new ArrayList<>();
+        parts.add(text);
+        List<Boolean> red = new ArrayList<>();
+        red.add(highlight);
+        return new HebrewParagraph(parts, red);
     }
 
     /**
@@ -625,7 +692,7 @@ public class MagenAbrahamSiddur extends Lifecycle {
             for (String p : parts) joined.append(p);
             return hebrewLabel(joined.toString(), highlight);
         }
-        return new HighlightedLine(parts, red);
+        return new HebrewParagraph(parts, red);
     }
 
     /** Text whose font size follows the pinch gesture. */
@@ -636,29 +703,66 @@ public class MagenAbrahamSiddur extends Lifecycle {
         int appliedSize();
     }
 
-    /**
-     * A Hebrew line in which some words are coloured. Codename One labels have a single colour,
-     * so the line is laid out word by word in a right-to-left, centred, wrapping flow.
-     */
-    private final class HighlightedLine extends Container implements Resizable {
-        private final List<Label> words = new ArrayList<>();
-        private final List<Boolean> wordChanged = new ArrayList<>();
-        private int appliedSize;
+    /** The second line of each Hebrew paragraph starts this many letters in from the right. */
+    private static final int INDENT_CHARS = 5;
+    /** The letter whose width counts as one character for {@link #INDENT_CHARS}. */
+    private static final char INDENT_LETTER = 'ה';
+    /** Extra space between the lines of a Hebrew paragraph, in pixels (as Codename One's TextArea). */
+    private static final int HEBREW_ROW_GAP = 2;
+    /** Blank lines left after each Hebrew paragraph, at the current font size (so it scales with zoom). */
+    private static final int BLANK_LINES_AFTER_PARAGRAPH = 1;
+    private int hebrewTextColor = -1;
 
-        HighlightedLine(List<String> parts, List<Boolean> changed) {
-            super(new FlowLayout(Component.CENTER));
-            setRTL(true);
-            getAllStyles().setPadding(3, 3, 2, 2);
+    /** The theme's normal text colour (the Label style), as the Hebrew had when drawn by labels. */
+    private int hebrewTextColor() {
+        if (hebrewTextColor < 0) hebrewTextColor = UIManager.getInstance().getComponentStyle("Label").getFgColor();
+        return hebrewTextColor;
+    }
+
+    /**
+     * A Hebrew paragraph, right to left: every line but the last is fully justified (the gaps
+     * between words stretched so the line reaches both margins), the last line sits on the right
+     * at normal spacing, and the second line starts {@link #INDENT_CHARS} letters in. Each word
+     * has its own colour, so date-dependent words can be red.
+     * <p>
+     * Drawn directly because Codename One's text components can't justify. Word widths are
+     * measured once per font size and lines re-broken only when the width or size changes; only
+     * the lines inside the clip are drawn.
+     */
+    private final class HebrewParagraph extends Component implements Resizable {
+        private final String[] words;
+        private final boolean[] red;
+        private int appliedSize;
+        private Font font;
+        /** Per-word widths for {@link #font}; null until measured. */
+        private int[] widths;
+        private int space, indent, rowHeight;
+        /** Index of the first word of each line; only the first {@link #lineCount} are used. */
+        private int[] lineStarts = new int[0];
+        private int lineCount;
+        /** Inner width the lines were broken for; -1 when they must be broken again. */
+        private int wrappedWidth = -1;
+
+        /** {@code parts} in reading order, each drawn red if the matching {@code redParts} entry is true. */
+        HebrewParagraph(List<String> parts, List<Boolean> redParts) {
+            List<String> w = new ArrayList<>();
+            List<Boolean> r = new ArrayList<>();
             for (int i = 0; i < parts.size(); i++) {
                 for (String word : com.codename1.util.StringUtil.tokenize(parts.get(i), ' ')) {
                     if (word.length() == 0) continue;
-                    Label l = new Label(word);
-                    l.setRTL(true);
-                    words.add(l);
-                    wordChanged.add(changed.get(i));
-                    add(l);
+                    w.add(word);
+                    r.add(Boolean.TRUE.equals(redParts.get(i)));
                 }
             }
+            words = w.toArray(new String[w.size()]);
+            red = new boolean[words.length];
+            for (int i = 0; i < red.length; i++) red[i] = r.get(i);
+            setUIID("Container");
+            // Plain Components take focus by default, and Codename One scrolls to the focused one,
+            // which made the text jump (e.g. to near the end) when the drawer closed.
+            setFocusable(false);
+            getAllStyles().setPaddingUnit(Style.UNIT_TYPE_PIXELS);
+            getAllStyles().setPadding(3, 3, 2, 2); // a little room for marks that stick out; the page margin does the rest
             applyFontSize(fontSize);
         }
 
@@ -668,22 +772,132 @@ public class MagenAbrahamSiddur extends Lifecycle {
         @Override
         public void applyFontSize(int size) {
             appliedSize = size;
-            Font font = hebrewFont();
-            if (font == null) return;
-            Font sized = font.derive(size, Font.STYLE_PLAIN);
-            int gap = Math.max(1, sized.charWidth(' ') / 2);
-            int defaultColor = new Label().getUnselectedStyle().getFgColor();
-            for (int i = 0; i < words.size(); i++) {
-                Label l = words.get(i);
-                l.getAllStyles().setFont(sized);
-                l.getAllStyles().setFgColor(wordChanged.get(i) ? HIGHLIGHT_COLOR : defaultColor);
-                l.getAllStyles().setPaddingUnit(Style.UNIT_TYPE_PIXELS);
-                l.getAllStyles().setPadding(0, 0, gap, gap);
-                l.getAllStyles().setMargin(0, 0, 0, 0);
-                l.setShouldCalcPreferredSize(true);
-            }
+            Font base = hebrewFont();
+            if (base == null) return;
+            font = base.derive(size, Font.STYLE_PLAIN);
+            widths = null; // measured when next laid out
+            wrappedWidth = -1;
             setShouldCalcPreferredSize(true);
             repaint();
+        }
+
+        private void measure() {
+            if (widths != null) return;
+            widths = new int[words.length];
+            for (int i = 0; i < words.length; i++) widths[i] = font.stringWidth(words[i]);
+            space = font.charWidth(' ');
+            indent = INDENT_CHARS * font.charWidth(INDENT_LETTER);
+            rowHeight = font.getHeight() + HEBREW_ROW_GAP;
+        }
+
+        /** Breaks the words into lines that fit {@code inner} pixels (less the indent on line 2). */
+        private void wrap(int inner) {
+            measure();
+            if (inner == wrappedWidth) return;
+            wrappedWidth = inner;
+            if (lineStarts.length < words.length) lineStarts = new int[words.length];
+            lineCount = 0;
+            int i = 0;
+            while (i < words.length) {
+                lineStarts[lineCount] = i;
+                int room = inner - (lineCount == 1 ? indent : 0);
+                int used = widths[i++]; // a line always takes at least one word
+                while (i < words.length && used + space + widths[i] <= room) used += space + widths[i++];
+                lineCount++;
+            }
+        }
+
+        private int innerWidth(int width) {
+            Style s = getStyle();
+            return width - s.getPaddingLeftNoRTL() - s.getPaddingRightNoRTL();
+        }
+
+        /** The width this paragraph will be laid out at: its own, else what its parent offers. */
+        private int layoutWidth() {
+            if (getWidth() > 0) return getWidth();
+            Container parent = getParent();
+            if (parent != null && parent.getWidth() > 0) {
+                Style p = parent.getStyle();
+                return parent.getWidth() - p.getPaddingLeftNoRTL() - p.getPaddingRightNoRTL();
+            }
+            return Display.getInstance().getDisplayWidth();
+        }
+
+        @Override
+        protected Dimension calcPreferredSize() {
+            int width = layoutWidth();
+            if (font == null) return new Dimension(width, 0);
+            wrap(innerWidth(width));
+            Style s = getStyle();
+            return new Dimension(width, s.getPaddingTop() + s.getPaddingBottom() + lineCount * rowHeight + blankAfter());
+        }
+
+        /**
+         * A new width means new line breaks, and so a new height. This happens mid-layout, e.g.
+         * when the scrollbar appears once the text is taller than the screen and the text area
+         * narrows: the text area's own height was already worked out from the old heights, so
+         * {@link Scroller#laidOut} lays out again (otherwise the last paragraphs are cut off).
+         */
+        @Override
+        public void setWidth(int width) {
+            super.setWidth(width);
+            if (width > 0 && font != null && innerWidth(width) != wrappedWidth) {
+                setShouldCalcPreferredSize(true);
+                paragraphsRewrapped = true;
+            }
+        }
+
+        /** Height of the empty space after the text ({@link #BLANK_LINES_AFTER_PARAGRAPH} lines). */
+        int blankAfter() {
+            return font == null ? 0 : BLANK_LINES_AFTER_PARAGRAPH * font.getHeight();
+        }
+
+        /** Content-space tops of the lines, for splitting the paragraph between pages. */
+        List<Integer> rowTops(int contentTop) {
+            List<Integer> rows = new ArrayList<>();
+            int first = contentTop + getStyle().getPaddingTop();
+            for (int i = 0; i < lineCount; i++) rows.add(first + i * rowHeight);
+            return rows;
+        }
+
+        @Override
+        public void paint(Graphics g) {
+            if (font == null || words.length == 0) return;
+            Style s = getStyle();
+            int inner = innerWidth(getWidth());
+            wrap(inner);
+            g.setFont(font);
+            int right = getX() + getWidth() - s.getPaddingRightNoRTL();
+            int top = getY() + s.getPaddingTop();
+            int clipTop = g.getClipY();
+            int clipBottom = clipTop + g.getClipHeight();
+            int normal = hebrewTextColor();
+            for (int line = 0; line < lineCount; line++) {
+                int y = top + line * rowHeight;
+                if (y + rowHeight <= clipTop) continue;
+                // A line whose top is at the clip's bottom edge isn't drawn (see Scroller.paint).
+                if (y >= clipBottom) break;
+                int from = lineStarts[line];
+                int to = line + 1 < lineCount ? lineStarts[line + 1] : words.length;
+                int lineIndent = line == 1 ? indent : 0;
+                int gaps = to - from - 1;
+                int extra = 0;
+                if (line < lineCount - 1 && gaps > 0) {
+                    int used = gaps * space;
+                    for (int k = from; k < to; k++) used += widths[k];
+                    extra = Math.max(0, inner - lineIndent - used);
+                }
+                int x = right - lineIndent;
+                for (int k = from; k < to; k++) {
+                    x -= widths[k];
+                    g.setColor(red[k] ? HIGHLIGHT_COLOR : normal);
+                    g.drawString(words[k], x, y);
+                    if (k + 1 < to) {
+                        int gap = k - from; // spread the extra space evenly, remainder included
+                        x -= space + extra * (gap + 1) / gaps - extra * gap / gaps;
+                    }
+                }
+            }
         }
     }
 
@@ -985,22 +1199,15 @@ public class MagenAbrahamSiddur extends Lifecycle {
      * one page can be split between rows. Components that aren't wrapped text have none.
      */
     private List<Integer> rowStarts(Component c) {
+        if (c instanceof HebrewParagraph) return ((HebrewParagraph) c).rowTops(contentY(c));
         List<Integer> rows = new ArrayList<>();
-        if (c instanceof PlaceholderLabel) {
-            com.codename1.ui.TextArea text = ((PlaceholderLabel) c).getTextComponent();
+        if (c instanceof SpanLabel) { // English instructions and speaker cues
+            com.codename1.ui.TextArea text = ((SpanLabel) c).getTextComponent();
             Font font = text.getStyle().getFont();
             if (font == null) return rows;
             int rowHeight = font.getHeight() + text.getRowsGap();
             int first = contentY(text) + text.getStyle().getPaddingTop();
             for (int i = 0; i < text.getLines(); i++) rows.add(first + i * rowHeight);
-        } else if (c instanceof HighlightedLine) {
-            int last = Integer.MIN_VALUE;
-            HighlightedLine line = (HighlightedLine) c;
-            for (int i = 0; i < line.getComponentCount(); i++) {
-                int y = contentY(line.getComponentAt(i));
-                if (y > last) rows.add(y); // words on one row share a top
-                last = Math.max(last, y);
-            }
         }
         return rows;
     }
@@ -1034,17 +1241,23 @@ public class MagenAbrahamSiddur extends Lifecycle {
         return y;
     }
 
+    /** How much text a page holds: the screen less {@link #PAGE_MARGIN_MM} at the bottom. */
+    private int pageHeight() {
+        return scroller.getHeight() - Display.getInstance().convertToPixels(PAGE_MARGIN_MM);
+    }
+
     /**
      * Where the page starting at {@code top} ends: the first line that doesn't fit whole. A
      * paragraph that runs off the bottom is split between its rows, as in a book, so the page
      * isn't left part empty.
      */
     private int pageEnd(int top) {
-        int limit = top + scroller.getHeight();
+        int limit = top + pageHeight();
         for (int i = 0; i < content.getComponentCount(); i++) {
             Component c = content.getComponentAt(i);
             int y = content.getY() + c.getY();
-            int bottom = y + c.getHeight();
+            // The blank line after a paragraph may fall off the page; only its text has to fit.
+            int bottom = y + c.getHeight() - (c instanceof HebrewParagraph ? ((HebrewParagraph) c).blankAfter() : 0);
             if (bottom <= top || bottom <= limit) continue;
             List<Integer> rows = rowStarts(c);
             int firstRow = rows.isEmpty() ? y : rows.get(0);
@@ -1063,7 +1276,7 @@ public class MagenAbrahamSiddur extends Lifecycle {
 
     /** Where the page before the one starting at {@code top} starts, so that it ends at {@code top}. */
     private int pageTopBefore(int top) {
-        int limit = top - scroller.getHeight();
+        int limit = top - pageHeight();
         if (limit <= 0) return 0;
         for (int i = 0; i < content.getComponentCount(); i++) {
             Component c = content.getComponentAt(i);
@@ -1264,6 +1477,15 @@ public class MagenAbrahamSiddur extends Lifecycle {
         @Override
         protected void laidOut() {
             super.laidOut();
+            if (paragraphsRewrapped) {
+                // Paragraphs changed height during this layout (see HebrewParagraph.setWidth), so
+                // the text area's height is stale; one more pass with the new heights. Widths don't
+                // change on the second pass, so this doesn't repeat.
+                paragraphsRewrapped = false;
+                setShouldCalcPreferredSize(true); // also re-measures the text area inside
+                layoutContainer(); // calls laidOut() again, which does the rest
+                return;
+            }
             // e.g. the screen was rotated: the page holds a different amount now.
             if (paged && turn == null && getHeight() != laidOutHeight) pageBottom = pageEnd(getScrollY());
             laidOutHeight = getHeight();
@@ -1295,15 +1517,21 @@ public class MagenAbrahamSiddur extends Lifecycle {
                 g.fillRect(edge - 1, top, Math.max(2, Display.getInstance().convertToPixels(0.3f)), getHeight());
                 return;
             }
-            super.paint(g);
-            if (paged && pageBottom >= 0) {
-                int maskTop = getY() + pageBottom;
-                int maskBottom = top + getHeight();
-                if (maskTop < maskBottom) {
-                    g.setColor(PAGE_COLOR);
-                    g.fillRect(left, maskTop, getWidth(), maskBottom - maskTop);
-                }
+            int maskTop = getY() + pageBottom;
+            int maskBottom = top + getHeight();
+            if (!paged || pageBottom < 0 || maskTop >= maskBottom) {
+                super.paint(g);
+                return;
             }
+            // Clip at the page end rather than only painting over it: marks above the letters
+            // (lamed, holam, shin dot) rise above their row's top, so the tips of the next row
+            // showed above a mask. A row whose box starts at the clip edge isn't drawn at all.
+            int[] clip = g.getClip();
+            g.clipRect(left, top, getWidth(), maskTop - top);
+            super.paint(g);
+            g.setClip(clip);
+            g.setColor(PAGE_COLOR);
+            g.fillRect(left, maskTop, getWidth(), maskBottom - maskTop);
         }
 
         /** A picture of what is on screen now, drawn into {@link #pageImages}[{@code slot}]. */
@@ -1385,7 +1613,6 @@ public class MagenAbrahamSiddur extends Lifecycle {
             swipeX = x;
             swipeTime = System.currentTimeMillis();
             swipeSpeed = 0;
-            swiped = false;
             super.pointerPressed(x, y);
         }
 
@@ -1396,12 +1623,6 @@ public class MagenAbrahamSiddur extends Lifecycle {
         private int swipeX;
         private long swipeTime;
         private float swipeSpeed;
-        /** This gesture turned (or began turning) a page, so it isn't also a tap on what's under it. */
-        private boolean swiped;
-
-        boolean swipedThisGesture() {
-            return swiped;
-        }
 
         /**
          * Turns the page under a sideways swipe. Returns true while the swipe is a page turn; an
@@ -1429,7 +1650,6 @@ public class MagenAbrahamSiddur extends Lifecycle {
                     swipeStartX = -1; // no page that way
                     return false;
                 }
-                swiped = true;
                 swipeStartX = x; // follow the finger from here, so the page doesn't jump
             }
             dragTurn(x - swipeStartX);
@@ -1562,17 +1782,35 @@ public class MagenAbrahamSiddur extends Lifecycle {
         }
     }
 
-    /** Loads the bundled content JSON (layout: prayers[].sections[].lines[]). */
-    private Map<String, Object> loadContent() {
-        // Codename One flattens resources on device builds, so the file lives at the resources root.
-        try (InputStream input = Display.getInstance().getResourceAsStream(getClass(), "/magen-abraham.json")) {
-            if (input == null) return null;
-            Reader reader = new InputStreamReader(input, "UTF-8");
-            return new JSONParser().parseJSON(reader);
+    /** Loads the drawer prayers and the shared prayers (layout: prayers[].sections[].lines[]). */
+    private void loadContent() {
+        prayers = prayersIn(SHARED_FILE);
+        for (Map<?, ?> prayer : prayers) {
+            String id = asString(prayer.get("id"));
+            if (id != null) sharedPrayers.put(id, prayer);
+        }
+        prayers = prayersIn(PRAYERS_FILE);
+    }
+
+    /** The prayers in a bundled content file; empty if it is missing or can't be read. */
+    private List<Map<?, ?>> prayersIn(String file) {
+        List<Map<?, ?>> result = new ArrayList<>();
+        try (InputStream input = Display.getInstance().getResourceAsStream(getClass(), file)) {
+            if (input == null) {
+                com.codename1.io.Log.p("Content file missing: " + file);
+                return result;
+            }
+            Map<String, Object> root = new JSONParser().parseJSON(new InputStreamReader(input, "UTF-8"));
+            List<?> list = asList(root.get("prayers"));
+            if (list != null) {
+                for (Object p : list) {
+                    if (p instanceof Map) result.add((Map<?, ?>) p);
+                }
+            }
         } catch (Exception e) {
             com.codename1.io.Log.e(e);
-            return null;
         }
+        return result;
     }
 
     private static List<?> asList(Object value) {
@@ -1589,6 +1827,27 @@ public class MagenAbrahamSiddur extends Lifecycle {
      */
     private static boolean isTrue(Object value) {
         return Boolean.TRUE.equals(value) || "true".equals(value);
+    }
+
+    /** Upper bound for a line's {@code "repeat"}, so a typo in the content can't flood the screen. */
+    private static final int MAX_REPEAT = 10;
+
+    /**
+     * How many times to show a line: its {@code "repeat"} value (Codename One's JSONParser gives
+     * numbers as Double, or as a String in some modes), else once.
+     */
+    private static int repeatCount(Object value) {
+        int n = 1;
+        if (value instanceof Number) {
+            n = ((Number) value).intValue();
+        } else if (value instanceof String) {
+            try {
+                n = (int) Double.parseDouble((String) value);
+            } catch (NumberFormatException e) {
+                n = 1;
+            }
+        }
+        return Math.max(1, Math.min(MAX_REPEAT, n));
     }
 
     // First argument is the font's PostScript name (required by iOS); second is the file in src/main/resources.
@@ -1630,46 +1889,22 @@ public class MagenAbrahamSiddur extends Lifecycle {
     private static final int MIN_INSTRUCTION_FONT = 8;
 
     /**
-     * An English instruction collapsed behind a ▸ arrow; tapping the arrow opens or
-     * closes it. Text is drawn smaller than the Hebrew (see {@link #INSTRUCTION_FONT_RATIO})
-     * and scales with it when the user pinches.
+     * English instructions, always shown. Text is drawn smaller than the Hebrew (see
+     * {@link #INSTRUCTION_FONT_RATIO}) and scales with it when the user pinches.
      */
-    private final class InstructionDropdown extends Container implements Resizable {
-        private final Button header = new Button("▸");
-        private final SpanLabel body;
+    private final class InstructionText extends SpanLabel implements Resizable {
         private int appliedSize;
 
-        InstructionDropdown(String text) {
-            super(BoxLayout.y());
-            header.setUIID("Label");
-            header.getAllStyles().setAlignment(Component.LEFT);
-            body = new SpanLabel(text);
-            body.setHidden(true);
-            header.addActionListener(e -> {
-                Form f = getComponentForm();
-                // A swipe that started on the arrow turned the page; it wasn't a tap.
-                if (f instanceof PinchZoomForm && ((PinchZoomForm) f).swipedThisGesture()) return;
-                boolean open = body.isHidden();
-                body.setHidden(!open);
-                header.setText(open ? "▾" : "▸");
-                if (f == null) return;
-                if (paged) {
-                    // The page now holds more or fewer lines; re-fit it rather than animate.
-                    f.revalidate();
-                    pageBottom = pageEnd(scroller.getScrollY());
-                    scroller.repaint();
-                } else {
-                    f.animateLayout(150);
-                }
-            });
-            addAll(header, body);
+        InstructionText(String text) {
+            super(text);
+            getTextAllStyles().setAlignment(Component.LEFT);
             applyFontSize(fontSize);
         }
 
-        /** Adds another instruction to this dropdown, on its own line. */
+        /** Adds another instruction to this block, on its own line. */
         void append(String text) {
-            body.setText(body.getText() + "\n" + text);
-            rewrap(body);
+            setText(getText() + "\n" + text);
+            rewrap(this);
         }
 
         @Override
@@ -1680,12 +1915,9 @@ public class MagenAbrahamSiddur extends Lifecycle {
             appliedSize = size;
             Font font = englishFont();
             if (font == null) return;
-            Font sized = font.derive(Math.max(MIN_INSTRUCTION_FONT, Math.round(size * INSTRUCTION_FONT_RATIO)),
-                    Font.STYLE_PLAIN);
-            header.getAllStyles().setFont(sized);
-            body.getTextAllStyles().setFont(sized);
-            header.setShouldCalcPreferredSize(true);
-            rewrap(body);
+            getTextAllStyles().setFont(font.derive(
+                    Math.max(MIN_INSTRUCTION_FONT, Math.round(size * INSTRUCTION_FONT_RATIO)), Font.STYLE_PLAIN));
+            rewrap(this);
             repaint();
         }
     }
@@ -1703,11 +1935,32 @@ public class MagenAbrahamSiddur extends Lifecycle {
         label.setShouldCalcPreferredSize(true);
     }
 
-    /** A SpanLabel (not a Label) so long lines wrap at the screen edge instead of running off. */
-    private final class PlaceholderLabel extends SpanLabel implements Resizable {
+    /**
+     * Instructions starting with one of these words (any case) say who recites the next part, e.g.
+     * "Hazzan", "Cong.", "Hazzan calls: Kohanim". They get their own bold label rather than joining an instruction block.
+     */
+    private static final String[] SPEAKER_CUES = {"hazzan", "cong.", "congregation"};
+
+    private static boolean isSpeakerCue(String text) {
+        String t = text.trim().toLowerCase();
+        for (String cue : SPEAKER_CUES) {
+            // Whole word only, so e.g. "Hazzanut ..." isn't taken for a cue.
+            if (t.startsWith(cue) && (t.length() == cue.length() || !Character.isLetter(t.charAt(cue.length())))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** A speaker cue ("Hazzan", "Cong.") shown as plain English text, sized like the instructions. */
+    private final class SpeakerLabel extends SpanLabel implements Resizable {
         private int appliedSize;
 
-        PlaceholderLabel(String text) { super(text); applyFontSize(fontSize); }
+        SpeakerLabel(String text) {
+            super(text);
+            getTextAllStyles().setAlignment(Component.LEFT);
+            applyFontSize(fontSize);
+        }
 
         @Override
         public int appliedSize() { return appliedSize; }
@@ -1715,12 +1968,12 @@ public class MagenAbrahamSiddur extends Lifecycle {
         @Override
         public void applyFontSize(int size) {
             appliedSize = size;
-            Font font = hebrewFont();
-            if (font != null) {
-                getTextAllStyles().setFont(font.derive(size, Font.STYLE_PLAIN));
-                rewrap(this);
-                repaint();
-            }
+            Font font = englishFont();
+            if (font == null) return;
+            getTextAllStyles().setFont(font.derive(
+                    Math.max(MIN_INSTRUCTION_FONT, Math.round(size * INSTRUCTION_FONT_RATIO)), Font.STYLE_BOLD));
+            rewrap(this);
+            repaint();
         }
     }
 }

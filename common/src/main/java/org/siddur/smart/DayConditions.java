@@ -18,6 +18,13 @@ public final class DayConditions {
     // Weekdays
     public static final String MONDAY = "monday";
     public static final String THURSDAY = "thursday";
+    /**
+     * The night that began the current Hebrew day, named the everyday way: "saturday_night" is the
+     * night after Shabbat, which is the start of the Hebrew Sunday. Indexed by
+     * {@link HebrewDate#dayOfWeek()} (0 = Sunday). Used for the sentence of Ana Bechoah said each night.
+     */
+    public static final String[] NIGHTS = {"saturday_night", "sunday_night", "monday_night",
+            "tuesday_night", "wednesday_night", "thursday_night", "friday_night"};
     // Fasts
     public static final String TZOM_GEDALIA = "tzom_gedalia";
     public static final String ASARA_BETEVET = "asara_betevet";
@@ -54,7 +61,14 @@ public final class DayConditions {
             MONDAY, THURSDAY, TZOM_GEDALIA, ASARA_BETEVET, SHIVA_ASAR_BETAMUZ, TISHA_BEAV, TAANIT_ESTHER,
             PURIM, SHUSHAN_PURIM, PESACH_SHENI, HANUKKAH, ROSH_HODESH, HOL_HAMOED_PESAH, HOL_HAMOED_SUCCOT,
             ASERET_YEME_TESHUBAH, SUMMER, WINTER, BIRKAT_HASHANIM_SUMMER, BIRKAT_HASHANIM_WINTER,
-            COMMUNAL_FAST, HANUKKAH_PURIM, ROSH_HODESH_HOL_HAMMOED, BAD_DREAM)));
+            COMMUNAL_FAST, HANUKKAH_PURIM, ROSH_HODESH_HOL_HAMMOED, BAD_DREAM,
+            NIGHTS[0], NIGHTS[1], NIGHTS[2], NIGHTS[3], NIGHTS[4], NIGHTS[5], NIGHTS[6])));
+
+    /**
+     * Never drawn in red: these change every day as a matter of course, so under the "began within
+     * the last {@link #HIGHLIGHT_DAYS} days" rule they would be red permanently.
+     */
+    private static final Set<String> NEVER_HIGHLIGHTED = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(NIGHTS)));
 
     /** Shown in the status line, in this order (groups and seasons omitted). */
     private static final String[] DESCRIBED = {MONDAY, THURSDAY, ROSH_HODESH, ASERET_YEME_TESHUBAH,
@@ -93,7 +107,7 @@ public final class DayConditions {
         for (int back = 1; back <= HIGHLIGHT_DAYS; back++) {
             Set<String> earlier = activeOn(date.plusDays(-back), inIsrael, inJerusalem, false);
             for (String id : active) {
-                if (!earlier.contains(id)) recent.add(id);
+                if (!earlier.contains(id) && !NEVER_HIGHLIGHTED.contains(id)) recent.add(id);
             }
         }
         return new DayConditions(active, recent);
@@ -111,6 +125,7 @@ public final class DayConditions {
 
         if (dow == 1) active.add(MONDAY);
         if (dow == 4) active.add(THURSDAY);
+        active.add(NIGHTS[dow]);
 
         // Fasts that fall on Shabbat are postponed to Sunday (Taanit Esther is moved earlier instead).
         if (m == HebrewDate.TISHREI && ((d == 3 && !shabbat) || (d == 4 && sunday))) active.add(TZOM_GEDALIA);
