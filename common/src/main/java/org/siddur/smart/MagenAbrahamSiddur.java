@@ -748,8 +748,14 @@ public class MagenAbrahamSiddur extends Lifecycle {
     private final class HebrewParagraph extends Component implements Resizable {
         private final String[] words;
         private final boolean[] red;
+        /** Words in {@code {braces}} in the content: read but not said (e.g. the count of the spices), drawn small. */
+        private final boolean[] small;
         private int appliedSize;
         private Font font;
+        /** For {@link #small} words: the English instruction size (see {@link #englishSize}). */
+        private Font smallFont;
+        /** How far down a small word is drawn so it sits on the same baseline as the others. */
+        private int smallDrop;
         /** Per-word widths for {@link #font}; null until measured. */
         private int[] widths;
         private int space, indent, rowHeight;
@@ -769,16 +775,29 @@ public class MagenAbrahamSiddur extends Lifecycle {
         HebrewParagraph(List<String> parts, List<Boolean> redParts) {
             List<String> w = new ArrayList<>();
             List<Boolean> r = new ArrayList<>();
+            List<Boolean> sm = new ArrayList<>();
+            boolean inBraces = false; // braces may hold several words: "{a b}"
             for (int i = 0; i < parts.size(); i++) {
                 for (String word : com.codename1.util.StringUtil.tokenize(parts.get(i), ' ')) {
+                    boolean opens = word.startsWith("{");
+                    boolean closes = word.endsWith("}");
+                    if (opens) word = word.substring(1);
+                    if (closes && word.length() > 0) word = word.substring(0, word.length() - 1);
+                    boolean isSmall = inBraces || opens;
+                    inBraces = isSmall && !closes;
                     if (word.length() == 0) continue;
                     w.add(word);
                     r.add(Boolean.TRUE.equals(redParts.get(i)));
+                    sm.add(isSmall);
                 }
             }
             words = w.toArray(new String[w.size()]);
             red = new boolean[words.length];
-            for (int i = 0; i < red.length; i++) red[i] = r.get(i);
+            small = new boolean[words.length];
+            for (int i = 0; i < red.length; i++) {
+                red[i] = r.get(i);
+                small[i] = sm.get(i);
+            }
             setUIID("Container");
             // Plain Components take focus by default, and Codename One scrolls to the focused one,
             // which made the text jump (e.g. to near the end) when the drawer closed.
@@ -797,6 +816,7 @@ public class MagenAbrahamSiddur extends Lifecycle {
             Font base = hebrewFont();
             if (base == null) return;
             font = base.derive(size, Font.STYLE_PLAIN);
+            smallFont = base.derive(englishSize(size), Font.STYLE_PLAIN);
             widths = null; // measured when next laid out
             wrappedWidth = -1;
             releaseChunks();
@@ -807,7 +827,8 @@ public class MagenAbrahamSiddur extends Lifecycle {
         private void measure() {
             if (widths != null) return;
             widths = new int[words.length];
-            for (int i = 0; i < words.length; i++) widths[i] = font.stringWidth(words[i]);
+            for (int i = 0; i < words.length; i++) widths[i] = (small[i] ? smallFont : font).stringWidth(words[i]);
+            smallDrop = font.getAscent() - smallFont.getAscent();
             space = font.charWidth(' ');
             indent = INDENT_CHARS * font.charWidth(INDENT_LETTER);
             rowHeight = font.getHeight() + HEBREW_ROW_GAP;
@@ -1031,7 +1052,13 @@ public class MagenAbrahamSiddur extends Lifecycle {
                 for (int k = from; k < to; k++) {
                     x -= widths[k];
                     g.setColor(red[k] ? HIGHLIGHT_COLOR : normal);
-                    g.drawString(words[k], x, y);
+                    if (small[k]) {
+                        g.setFont(smallFont);
+                        g.drawString(words[k], x, y + smallDrop);
+                        g.setFont(font);
+                    } else {
+                        g.drawString(words[k], x, y);
+                    }
                     if (k + 1 < to) {
                         int gap = k - from; // spread the extra space evenly, remainder included
                         x -= space + extra * (gap + 1) / gaps - extra * gap / gaps;
@@ -2180,7 +2207,10 @@ public class MagenAbrahamSiddur extends Lifecycle {
         return englishBaseFont;
     }
 
-    /** English instructions are drawn at this fraction of the Hebrew size, so they read as secondary. */
+    /**
+     * English instructions are drawn at this fraction of the Hebrew size, so they read as
+     * secondary. Hebrew in {@code {braces}} (read but not said) is drawn at the same size.
+     */
     private static final float INSTRUCTION_FONT_RATIO = 0.5f;
     /**
      * Smallest size for English instructions. Kept separate from {@link #MIN_FONT} (the Hebrew
@@ -2188,6 +2218,11 @@ public class MagenAbrahamSiddur extends Lifecycle {
      * pinned the English at MIN_FONT and changes to the ratio had no effect.
      */
     private static final int MIN_INSTRUCTION_FONT = 8;
+
+    /** The English size for Hebrew size {@code size} (see {@link #INSTRUCTION_FONT_RATIO}). */
+    private static int englishSize(int size) {
+        return Math.max(MIN_INSTRUCTION_FONT, Math.round(size * INSTRUCTION_FONT_RATIO));
+    }
 
     /**
      * English instructions, always shown. Text is drawn smaller than the Hebrew (see
@@ -2216,8 +2251,7 @@ public class MagenAbrahamSiddur extends Lifecycle {
             appliedSize = size;
             Font font = englishFont();
             if (font == null) return;
-            getTextAllStyles().setFont(font.derive(
-                    Math.max(MIN_INSTRUCTION_FONT, Math.round(size * INSTRUCTION_FONT_RATIO)), Font.STYLE_PLAIN));
+            getTextAllStyles().setFont(font.derive(englishSize(size), Font.STYLE_PLAIN));
             rewrap(this);
             repaint();
         }
@@ -2271,8 +2305,7 @@ public class MagenAbrahamSiddur extends Lifecycle {
             appliedSize = size;
             Font font = englishFont();
             if (font == null) return;
-            getTextAllStyles().setFont(font.derive(
-                    Math.max(MIN_INSTRUCTION_FONT, Math.round(size * INSTRUCTION_FONT_RATIO)), Font.STYLE_BOLD));
+            getTextAllStyles().setFont(font.derive(englishSize(size), Font.STYLE_BOLD));
             rewrap(this);
             repaint();
         }
