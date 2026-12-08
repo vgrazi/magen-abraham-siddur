@@ -53,6 +53,8 @@ public final class DayConditions {
     public static final String COMMUNAL_FAST = "communal_fast";
     /** Al HaNisim: Hanukkah, or Purim (Shushan Purim in Jerusalem). */
     public static final String HANUKKAH_PURIM = "hanukkah_purim";
+    /** The Purim on which Al HaNisim is said here: Purim, or Shushan Purim in Jerusalem. */
+    public static final String PURIM_AL_HANISIM = "purim_al_hanisim";
     public static final String ROSH_HODESH_HOL_HAMMOED = "rosh_hodesh_hol_hammoed";
     // Personal (not date-based): only active when switched on by the user.
     public static final String BAD_DREAM = "bad_dream";
@@ -61,7 +63,7 @@ public final class DayConditions {
             MONDAY, THURSDAY, TZOM_GEDALIA, ASARA_BETEVET, SHIVA_ASAR_BETAMUZ, TISHA_BEAV, TAANIT_ESTHER,
             PURIM, SHUSHAN_PURIM, PESACH_SHENI, HANUKKAH, ROSH_HODESH, HOL_HAMOED_PESAH, HOL_HAMOED_SUCCOT,
             ASERET_YEME_TESHUBAH, SUMMER, WINTER, BIRKAT_HASHANIM_SUMMER, BIRKAT_HASHANIM_WINTER,
-            COMMUNAL_FAST, HANUKKAH_PURIM, ROSH_HODESH_HOL_HAMMOED, BAD_DREAM,
+            COMMUNAL_FAST, HANUKKAH_PURIM, PURIM_AL_HANISIM, ROSH_HODESH_HOL_HAMMOED, BAD_DREAM,
             NIGHTS[0], NIGHTS[1], NIGHTS[2], NIGHTS[3], NIGHTS[4], NIGHTS[5], NIGHTS[6])));
 
     /**
@@ -163,9 +165,8 @@ public final class DayConditions {
                 || active.contains(TISHA_BEAV) || active.contains(TAANIT_ESTHER)) {
             active.add(COMMUNAL_FAST);
         }
-        if (active.contains(HANUKKAH) || active.contains(inJerusalem ? SHUSHAN_PURIM : PURIM)) {
-            active.add(HANUKKAH_PURIM);
-        }
+        if (active.contains(inJerusalem ? SHUSHAN_PURIM : PURIM)) active.add(PURIM_AL_HANISIM);
+        if (active.contains(HANUKKAH) || active.contains(PURIM_AL_HANISIM)) active.add(HANUKKAH_PURIM);
         if (active.contains(ROSH_HODESH) || active.contains(HOL_HAMOED_PESAH) || active.contains(HOL_HAMOED_SUCCOT)) {
             active.add(ROSH_HODESH_HOL_HAMMOED);
         }

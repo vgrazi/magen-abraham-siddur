@@ -15,6 +15,7 @@ import com.codename1.ui.animations.Motion;
 import com.codename1.ui.geom.Dimension;
 import com.codename1.ui.Display;
 import com.codename1.ui.Container;
+import com.codename1.ui.FontImage;
 import com.codename1.ui.Font;
 import com.codename1.ui.Form;
 import com.codename1.ui.Component;
@@ -23,6 +24,7 @@ import com.codename1.ui.Toolbar;
 import com.codename1.ui.layouts.BorderLayout;
 import com.codename1.ui.layouts.BoxLayout;
 import com.codename1.ui.layouts.FlowLayout;
+import com.codename1.ui.layouts.LayeredLayout;
 import com.codename1.ui.spinner.Picker;
 import com.codename1.l10n.SimpleDateFormat;
 import com.codename1.ui.plaf.Style;
@@ -32,6 +34,7 @@ import java.io.InputStreamReader;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Date;
+import java.util.Hashtable;
 import java.util.List;
 import java.util.Map;
 import java.util.TimeZone;
@@ -58,8 +61,10 @@ public class MagenAbrahamSiddur extends Lifecycle {
     private int fontSize;
     /** Colour of Hebrew that is included or changed because of the date (conditionals and substitutions). */
     private static final int HIGHLIGHT_COLOR = 0xcc0000;
-    /** Pumpkin orange, behind the title bar. */
-    private static final int TITLE_BAR_COLOR = 0xff7518;
+    /** Dark navy, behind the title bar. */
+    private static final int TITLE_BAR_COLOR = 0x032B43;
+    /** The title bar's text and icons, light enough to read on {@link #TITLE_BAR_COLOR}. */
+    private static final int TITLE_TEXT_COLOR = 0xffffff;
     /**
      * Behind the prayer text. It must be painted opaque: with a see-through page, each repaint draws
      * over the last frame without clearing it, so after the text shrinks the old, larger rendering
@@ -116,7 +121,10 @@ public class MagenAbrahamSiddur extends Lifecycle {
         fontSize = storedSize instanceof Integer ? (Integer) storedSize : DEFAULT_FONT;
         paged = !"scroll".equals(Storage.getInstance().readObject(LAYOUT_KEY));
 
-        Form form = new PinchZoomForm("Magen Abraham Siddur");
+        compactTitleBar();
+        Form form = new PinchZoomForm("");
+        form.getToolbar().setTitleComponent(buildTitle());
+        form.getToolbar().setTitleCentered(false); // the section name sits on the left
         paintTitleBar(form);
         fillBackground(form, PAGE_COLOR);
         fillBackground(form.getContentPane(), PAGE_COLOR);
@@ -135,6 +143,8 @@ public class MagenAbrahamSiddur extends Lifecycle {
         scroller.setScrollVisible(!paged);
         // Only noted here: resizing waits until the text is still (see SCROLL_SETTLE_MS).
         scroller.addScrollListener((x, y, oldX, oldY) -> {
+            // Any move, ours included (page turns, jumps, reflows), can bring another section to the top.
+            if (y != oldY) updateSectionTitle();
             // Codename One also reports "scrolls" to the same place for a second or so after a
             // fling comes to rest; they aren't movement, so the text counts as still.
             if (adjustingLayout || (x == oldX && y == oldY)) return;
@@ -148,21 +158,29 @@ public class MagenAbrahamSiddur extends Lifecycle {
             }
         });
         form.add(BorderLayout.CENTER, scroller);
-        form.add(BorderLayout.NORTH, buildDateBar());
 
         loadContent();
         simulator = new Simulator();
         mainForm = form;
+        List<String> drawerNames = new ArrayList<>();
+        for (Map<?, ?> prayer : prayers) {
+            String id = asString(prayer.get("id"));
+            if (id != null) drawerNames.add(serviceName(id));
+        }
+        drawerNames.add(ZMANIM);
+        int drawerFontSize = drawerFontSize(drawerNames);
+        Font drawerFont = englishFont().derive(drawerFontSize, Font.STYLE_PLAIN);
+        form.getToolbar().addComponentToSideMenu(new DrawerTitle(DRAWER_TITLE, drawerTitleFont(drawerFontSize)));
         for (Map<?, ?> prayer : prayers) {
             final String id = asString(prayer.get("id"));
             if (id == null) continue;
-            form.getToolbar().addCommandToSideMenu(serviceName(id), null, evt -> {
+            addDrawerItem(form, serviceName(id), drawerFont, () -> {
                 // Lay out the prayer first, then close: the slide reveals it without stalling mid-way.
                 selectService(id);
                 form.getToolbar().closeSideMenu();
             });
         }
-        form.getToolbar().addCommandToSideMenu("Zmanim", null, evt -> showZmanim());
+        addDrawerItem(form, ZMANIM, drawerFont, () -> form.getToolbar().closeSideMenu(this::showZmanim));
         form.getToolbar().addCommandToOverflowMenu("Simulator", null,
                 evt -> simulator.show(form, () -> {
                     service = null; // re-pick for the simulated time
@@ -199,6 +217,7 @@ public class MagenAbrahamSiddur extends Lifecycle {
      * finished showing first.
      */
     private void openDrawer() {
+        closeSectionDropdown();
         Display.getInstance().callSerially(() -> {
             if (mainForm != null && !mainForm.getToolbar().isSideMenuShowing()) {
                 mainForm.getToolbar().openSideMenu();
@@ -253,21 +272,21 @@ public class MagenAbrahamSiddur extends Lifecycle {
     }
 
     private void applyDay(boolean force) {
-        HalachicDay day = simulator.isEnabled()
-                ? HalachicDay.resolve(simulator.millis(), simulator.latitude(), simulator.longitude(),
-                        simulator.timeZone())
-                : HalachicDay.resolve(nowMillis(), latitude, longitude);
-        updateDateBar(day);
-        boolean newDate = currentDay == null || currentDay.date.fixed != day.date.fixed;
-        // Some wording changes at midday (e.g. Mashiv HaRuach on Shemini Aseret), so rebuild then too.
-        boolean dayChanged = force || newDate || currentDay.beforeMidday != day.beforeMidday;
+        HalachicDay clock = dayAt(nowMillis());
+        boolean dayChanged = force;
         if (service == null) {
             // Picked once (at launch / resume), not on every tick, so the text doesn't switch mid-prayer.
             String picked = serviceForNow();
             dayChanged |= !picked.equals(shownService);
             setService(picked);
         }
-        if (newDate) badDream = false; // a personal, same-day condition
+        HalachicDay day = dayForService(clock);
+        boolean newDate = currentDay == null || currentDay.date.fixed != day.date.fixed;
+        // Some wording changes at midday (e.g. Mashiv HaRuach on Shemini Aseret), so rebuild then too.
+        dayChanged |= newDate || currentDay.beforeMidday != day.beforeMidday;
+        // A personal, same-day condition: cleared when the real date changes, not on switching to Arbit.
+        if (clock.date.fixed != clockDate) badDream = false;
+        clockDate = clock.date.fixed;
         currentDay = day;
         DayConditions conditions = DayConditions.forDay(day);
         if (badDream) conditions = conditions.with(DayConditions.BAD_DREAM);
@@ -286,6 +305,7 @@ public class MagenAbrahamSiddur extends Lifecycle {
         abortTurn();
         pageHistory.clear();
         releaseTextCache();
+        closeSectionDropdown(); // its sections are about to be replaced
         content.removeAll();
         addContent(content, conditions);
         boolean newService = !service.equals(shownService);
@@ -296,6 +316,31 @@ public class MagenAbrahamSiddur extends Lifecycle {
         if (newService) scroller.scrollTo(0);
         if (paged) showPage(pageStartAt(scroller.getScrollY()), -1);
         else schedulePrerender(SCROLL_SETTLE_MS);
+        updateSectionTitle();
+    }
+
+    /** The Hebrew date by the clock (not {@link #dayForService}) at the last {@link #applyDay}. */
+    private long clockDate = Long.MIN_VALUE;
+
+    /** The Hebrew day at {@code millis}, here or at the simulator's place. */
+    private HalachicDay dayAt(long millis) {
+        return simulator.isEnabled()
+                ? HalachicDay.resolve(millis, simulator.latitude(), simulator.longitude(), simulator.timeZone())
+                : HalachicDay.resolve(millis, latitude, longitude);
+    }
+
+    /**
+     * The day whose text the service on screen says. Arbit runs noon to noon: from midday on it
+     * uses the Hebrew day that begins at tonight's sunset, and from midnight to midday the one that
+     * began last night. Shacharit and Mincha keep the civil day's daytime date until midnight, even
+     * after sunset.
+     */
+    private HalachicDay dayForService(HalachicDay clock) {
+        if (clock.sunsetMillis <= 0) return clock; // no sunset today (polar): follow the clock
+        if (ARBIT.equals(service)) {
+            return clock.afterSunset || clock.beforeMidday ? clock : dayAt(clock.sunsetMillis + 1000);
+        }
+        return clock.afterSunset ? dayAt(clock.sunsetMillis - 1000) : clock;
     }
 
     /** The service whose content is currently laid out. */
@@ -308,9 +353,9 @@ public class MagenAbrahamSiddur extends Lifecycle {
         if (changed) applyDay(true);
     }
 
+    /** The title bar follows once the service's content is laid out (see {@link #updateSectionTitle}). */
     private void setService(String id) {
         service = id;
-        if (mainForm != null) mainForm.setTitle(serviceName(id));
     }
 
     /** The prayer's {@code "name"} from the content file, else its id. */
@@ -340,35 +385,401 @@ public class MagenAbrahamSiddur extends Lifecycle {
         return simulator.isEnabled() ? simulator.millis() : System.currentTimeMillis();
     }
 
-    private Label hebrewDateLabel;
-    /** The theme's colour for {@link #hebrewDateLabel}, used when showing today. */
-    private int hebrewDateColor;
+    /** Blank space, in millimetres, above and below the title bar's text and buttons. */
+    private static final float TITLE_BAR_PADDING_MM = 0.8f;
+    /** Size, in millimetres, of the drawer and overflow-menu icons in the title bar. */
+    private static final String TITLE_ICON_MM = "3.5";
+    /** Text size, in millimetres, of the "Minha · Ashre" title and of the sections in its drop-down. */
+    private static final float TITLE_FONT_MM = 3f;
+    /** Size, in millimetres, of the drop-down arrow after the title. */
+    private static final float TITLE_ARROW_MM = 3.5f;
+    /** Separates the service name from the section name in the title. */
+    private static final String TITLE_SEPARATOR = " · ";
 
-    /** The bar above the prayer text, showing the Hebrew date. */
-    private Container buildDateBar() {
-        hebrewDateLabel = new Label();
-        hebrewDateColor = hebrewDateLabel.getUnselectedStyle().getFgColor();
-        Container bar = BorderLayout.east(hebrewDateLabel);
-        fillBackground(bar, DATE_BAR_COLOR);
-        return bar;
+    /**
+     * Makes the title bar shorter than the native theme's by trimming the vertical padding of the
+     * title and its buttons and shrinking the icons, and narrows the drawer to
+     * {@link #DRAWER_WIDTH_PERCENT}. Layered over the native theme (only these values change), so
+     * it must run before any form is built.
+     */
+    private static void compactTitleBar() {
+        Hashtable<String, Object> props = new Hashtable<>();
+        String pad = TITLE_BAR_PADDING_MM + "," + TITLE_BAR_PADDING_MM + ",1,1"; // top, bottom, left, right
+        for (String id : new String[]{"Title", "TitleCommand"}) {
+            for (String state : new String[]{".", ".sel#", ".press#"}) {
+                props.put(id + state + "padding", pad);
+                props.put(id + state + "padUnit", new byte[]{Style.UNIT_TYPE_DIPS, Style.UNIT_TYPE_DIPS,
+                        Style.UNIT_TYPE_DIPS, Style.UNIT_TYPE_DIPS});
+                // Title text and the drawer / overflow / back icons, readable on the dark bar.
+                props.put(id + state + "fgColor", Integer.toHexString(TITLE_TEXT_COLOR));
+            }
+        }
+        props.put("@menuImageSize", TITLE_ICON_MM);
+        props.put("@overflowImageSize", TITLE_ICON_MM);
+        // Codename One sizes the drawer by how much of the screen it leaves uncovered.
+        String uncovered = String.valueOf(100 - DRAWER_WIDTH_PERCENT);
+        for (String key : new String[]{"sideMenuSizePortraitInt", "sideMenuSizeLandscapeInt",
+                "sideMenuSizeTabPortraitInt", "sideMenuSizeTabLandscapeInt"}) {
+            props.put("@" + key, uncovered);
+        }
+        UIManager.getInstance().addThemeProps(props);
     }
 
-    /** Light grey behind the date bar, to set it apart from the prayer text. */
-    private static final int DATE_BAR_COLOR = 0xf2f2f2;
+    /** Width of the prayer drawer, as a percentage of the screen width (phones and tablets alike). */
+    private static final int DRAWER_WIDTH_PERCENT = 45;
+    /** Largest and smallest text size, in millimetres, for the drawer's entries (see {@link #drawerFontSize}). */
+    private static final float DRAWER_FONT_MAX_MM = 3.2f, DRAWER_FONT_MIN_MM = 1.5f;
+    /** Space, in millimetres, left and right of each drawer entry. */
+    private static final float DRAWER_ITEM_SIDE_MM = 1;
+    private static final String ZMANIM = "Zmanim";
+    /** The heading at the top of the drawer, one line per entry, in the Hebrew prayer font (see {@link DrawerTitle}). */
+    private static final String[] DRAWER_TITLE = {"סידור", "מגן אברהם"};
+    /** Size of {@link #DRAWER_TITLE} relative to the drawer's entries (shrunk if a line doesn't fit). */
+    private static final float DRAWER_TITLE_RATIO = 2.5f;
+    /** Gap between the heading's words (e.g. מגן and אברהם), in widths of a normal space. */
+    private static final float DRAWER_TITLE_WORD_GAP = 2.5f;
 
-    /** Brings the date bar in line with {@code day}: red when the simulator is showing another date. */
-    private void updateDateBar(HalachicDay day) {
-        if (hebrewDateLabel == null) return;
-        TimeZone zone = simulator.isEnabled() ? simulator.timeZone() : TimeZone.getDefault();
-        Calendar shown = Calendar.getInstance(zone);
-        shown.setTime(new Date(nowMillis()));
-        Calendar today = Calendar.getInstance();
-        boolean isToday = shown.get(Calendar.YEAR) == today.get(Calendar.YEAR)
-                && shown.get(Calendar.MONTH) == today.get(Calendar.MONTH)
-                && shown.get(Calendar.DAY_OF_MONTH) == today.get(Calendar.DAY_OF_MONTH);
+    /**
+     * Width, in pixels, available for text across the drawer. Measured against the narrow
+     * (portrait) side of the screen, so it also fits when rotated.
+     */
+    private static int drawerRoom() {
+        Display d = Display.getInstance();
+        int screen = Math.min(d.getDisplayWidth(), d.getDisplayHeight());
+        return screen * DRAWER_WIDTH_PERCENT / 100 - 2 * d.convertToPixels(DRAWER_ITEM_SIDE_MM)
+                - d.convertToPixels(1); // a little slack for the drawer's own edges
+    }
 
-        hebrewDateLabel.getAllStyles().setFgColor(isToday ? hebrewDateColor : HIGHLIGHT_COLOR);
-        hebrewDateLabel.setText(day.date + (day.afterSunset ? " (eve)" : ""));
+    /**
+     * The drawer's font size, in pixels: the largest (up to {@link #DRAWER_FONT_MAX_MM}) at which
+     * every word of every entry fits across the drawer, so the names wrap between words and never
+     * mid-word.
+     */
+    private int drawerFontSize(List<String> names) {
+        Display d = Display.getInstance();
+        int room = drawerRoom();
+        int min = Math.max(1, d.convertToPixels(DRAWER_FONT_MIN_MM));
+        int size = Math.max(min, d.convertToPixels(DRAWER_FONT_MAX_MM));
+        while (size > min && widestWord(englishFont().derive(size, Font.STYLE_PLAIN), names) > room) size--;
+        return size;
+    }
+
+    /**
+     * The drawer heading's font: the Hebrew prayer font at {@link #DRAWER_TITLE_RATIO} times the
+     * entries' size, made smaller if needed so each of its lines fits across the drawer.
+     */
+    private Font drawerTitleFont(int entrySize) {
+        int room = drawerRoom();
+        int min = Math.max(1, Display.getInstance().convertToPixels(DRAWER_FONT_MIN_MM));
+        int size = Math.max(min, Math.round(entrySize * DRAWER_TITLE_RATIO));
+        Font font = hebrewFont().derive(size, Font.STYLE_PLAIN);
+        while (size > min && DrawerTitle.widestLine(font, DRAWER_TITLE) > room) {
+            font = hebrewFont().derive(--size, Font.STYLE_PLAIN);
+        }
+        return font;
+    }
+
+    /**
+     * The Hebrew heading at the top of the drawer, each line centred. Drawn word by word from the
+     * right, as the prayer text is, rather than relying on a Label's handling of Hebrew.
+     */
+    private static final class DrawerTitle extends Component {
+        private final String[][] lines;
+
+        DrawerTitle(String[] text, Font font) {
+            lines = new String[text.length][];
+            for (int i = 0; i < text.length; i++) lines[i] = text[i].split(" ");
+            setUIID("DrawerTitle");
+            getAllStyles().setFont(font);
+            setFocusable(false);
+        }
+
+        /** Space between the heading's words: {@link #DRAWER_TITLE_WORD_GAP} spaces wide. */
+        static int wordGap(Font font) {
+            return Math.round(font.stringWidth(" ") * DRAWER_TITLE_WORD_GAP);
+        }
+
+        static int lineWidth(Font font, String[] words) {
+            int width = wordGap(font) * (words.length - 1);
+            for (String w : words) width += font.stringWidth(w);
+            return width;
+        }
+
+        static int widestLine(Font font, String[] text) {
+            int widest = 0;
+            for (String line : text) widest = Math.max(widest, lineWidth(font, line.split(" ")));
+            return widest;
+        }
+
+        @Override
+        protected Dimension calcPreferredSize() {
+            Style s = getStyle();
+            Font f = s.getFont();
+            int widest = 0;
+            for (String[] words : lines) widest = Math.max(widest, lineWidth(f, words));
+            return new Dimension(widest + s.getHorizontalPadding(),
+                    f.getHeight() * lines.length + s.getVerticalPadding());
+        }
+
+        @Override
+        public void paint(Graphics g) {
+            Style s = getStyle();
+            Font f = s.getFont();
+            g.setFont(f);
+            g.setColor(s.getFgColor());
+            int inner = getWidth() - s.getHorizontalPadding();
+            int space = wordGap(f);
+            int y = getY() + s.getPaddingTop();
+            for (String[] words : lines) {
+                int x = getX() + s.getPaddingLeftNoRTL() + (inner + lineWidth(f, words)) / 2; // right end of the line
+                for (String w : words) {
+                    x -= f.stringWidth(w);
+                    g.drawString(w, x, y);
+                    x -= space;
+                }
+                y += f.getHeight();
+            }
+        }
+    }
+
+    private static int widestWord(Font font, List<String> names) {
+        int widest = 0;
+        for (String name : names) {
+            for (String word : name.split(" ")) widest = Math.max(widest, font.stringWidth(word));
+        }
+        return widest;
+    }
+
+    /** A drawer entry whose name wraps onto more lines when it doesn't fit across the drawer. */
+    private void addDrawerItem(Form form, String name, Font font, Runnable action) {
+        com.codename1.components.SpanButton item = new com.codename1.components.SpanButton(name, "SideCommandText");
+        item.setUIID("SideCommand");
+        item.getAllStyles().setPaddingUnit(Style.UNIT_TYPE_DIPS);
+        item.getAllStyles().setPaddingLeft(DRAWER_ITEM_SIDE_MM);
+        item.getAllStyles().setPaddingRight(DRAWER_ITEM_SIDE_MM);
+        item.getTextAllStyles().setFont(font);
+        item.setGap(0); // no icon, so no room for one
+        item.addActionListener(evt -> action.run());
+        form.getToolbar().addComponentToSideMenu(item);
+    }
+
+    /** Tapping it drops down the list of sections (see {@link #openSectionDropdown}). */
+    private Button sectionButton;
+
+    /** The title: "service · section", a drop-down of the service's sections. */
+    private Component buildTitle() {
+        sectionButton = new Button("Magen Abraham", "Title");
+        sectionButton.getAllStyles().setFont(
+                englishFont().derive(Display.getInstance().convertToPixels(TITLE_FONT_MM), Font.STYLE_PLAIN));
+        sectionButton.getAllStyles().setAlignment(Component.LEFT);
+        sectionButton.getAllStyles().setFgColor(TITLE_TEXT_COLOR); // before the arrow, which takes this colour
+        FontImage.setMaterialIcon(sectionButton, FontImage.MATERIAL_ARROW_DROP_DOWN, TITLE_ARROW_MM);
+        sectionButton.setTextPosition(Component.LEFT); // the arrow after the name
+        // A long title would otherwise scroll sideways (Codename One's ticker) whenever the button
+        // has focus, which distracts from the prayer; it stays still and ends in "…" instead.
+        sectionButton.setTickerEnabled(false);
+        sectionButton.setEndsWith3Points(true);
+        sectionButton.addActionListener(evt -> toggleSectionDropdown());
+
+        fillBackground(sectionButton, TITLE_BAR_COLOR);
+        return sectionButton;
+    }
+
+    /** Where a titled section starts in {@link #content}, for the title bar and the section list. */
+    private static final class SectionMark {
+        final String title;
+        /** First component the section added (a direct child of {@link #content}). */
+        final Component first;
+
+        SectionMark(String title, Component first) {
+            this.title = title;
+            this.first = first;
+        }
+    }
+
+    /** The service's titled sections in reading order (see {@link #addSections}). */
+    private final List<SectionMark> sectionMarks = new ArrayList<>();
+    /** What the title bar shows now, so it is only changed when one of them changes. */
+    private SectionMark titleMark;
+    private String titleService;
+    /**
+     * The section last jumped to, and the scroll position it left. Near the end of the text in
+     * scroll mode the section can't reach the top of the screen, so the title keeps showing it
+     * until the text moves.
+     */
+    private SectionMark jumpedMark;
+    private int jumpedScrollY;
+
+    /**
+     * The section whose start is at or above the top of the screen (allowing for a little slack),
+     * or the first section while above it; null if the service has no titled sections.
+     */
+    private SectionMark sectionAtTop() {
+        if (sectionMarks.isEmpty()) return null;
+        int top = scroller.getScrollY() + Display.getInstance().convertToPixels(2);
+        int lo = 0, hi = sectionMarks.size() - 1, found = 0;
+        while (lo <= hi) { // last mark starting at or above `top`
+            int mid = (lo + hi) >>> 1;
+            if (content.getY() + sectionMarks.get(mid).first.getY() <= top) {
+                found = mid;
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        return sectionMarks.get(found);
+    }
+
+    /** Shows "service · section" for the text at the top of the screen. Cheap when nothing changed. */
+    private void updateSectionTitle() {
+        if (sectionButton == null || service == null) return;
+        SectionMark mark;
+        if (jumpedMark != null && scroller.getScrollY() == jumpedScrollY) {
+            mark = jumpedMark;
+        } else {
+            jumpedMark = null;
+            mark = sectionAtTop();
+        }
+        if (mark == titleMark && service.equals(titleService)) return;
+        titleMark = mark;
+        titleService = service;
+        String name = serviceName(service);
+        sectionButton.setText(mark == null ? name : name + TITLE_SEPARATOR + mark.title);
+        Form form = sectionButton.getComponentForm();
+        if (form != null) form.getToolbar().revalidate();
+    }
+
+    /** The open section drop-down (in the form's layered pane, just under the title bar), or null. */
+    private Container sectionDropdown;
+    /** The form's back command before the drop-down opened; Back closes the drop-down meanwhile. */
+    private Command backBeforeDropdown;
+    /** How far down the screen, as a percentage of the text area's height, the drop-down may reach. */
+    private static final int DROPDOWN_MAX_HEIGHT_PERCENT = 70;
+    /** Opacity (0-255) of the shade over the text while the drop-down is open. */
+    private static final int DROPDOWN_SHADE_ALPHA = 40;
+    /** Width of a picture in the text (see ContentImage), as a percentage of the width of the text. */
+    private static final int IMAGE_WIDTH_PERCENT = 95;
+
+    private void toggleSectionDropdown() {
+        if (sectionDropdown != null) closeSectionDropdown();
+        else openSectionDropdown();
+    }
+
+    /**
+     * Drops the service's sections down from the title, over the text; picking one jumps to it.
+     * Tapping outside the list, tapping the title again, or Back closes it.
+     */
+    private void openSectionDropdown() {
+        if (sectionMarks.isEmpty() || mainForm == null || mainForm.getToolbar().isSideMenuShowing()) return;
+        abortTurn();
+        // Sized below (see dropdownSize): with no fixed size it grows to fit every section, past the screen.
+        final Dimension dropdownSize = new Dimension();
+        Container list = new Container(BoxLayout.y(), "SectionDropdown") {
+            @Override
+            protected Dimension calcPreferredSize() {
+                return dropdownSize.getWidth() > 0 ? new Dimension(dropdownSize) : super.calcPreferredSize();
+            }
+
+            // Codename One takes the scroll area from calcPreferredSize too, which would make it
+            // the fixed size above and leave nothing to scroll; it is the whole list instead.
+            @Override
+            protected Dimension calcScrollSize() {
+                return super.calcPreferredSize();
+            }
+        };
+        list.setScrollableY(true);
+        Button current = null;
+        for (SectionMark m : sectionMarks) {
+            Button item = new Button(m.title, m == titleMark ? "SectionItemCurrent" : "SectionItem");
+            // Same size and typeface as the title (the current section in bold).
+            item.getAllStyles().setFont(m == titleMark ? titleBoldFont() : sectionButton.getUnselectedStyle().getFont());
+            if (m == titleMark) current = item;
+            item.addActionListener(evt -> {
+                closeSectionDropdown();
+                jumpToSection(m);
+            });
+            list.add(item);
+        }
+
+        // Covers the rest of the text: a tap there closes the list instead of reaching the text.
+        Button shade = new Button();
+        shade.setUIID("Container");
+        fillBackground(shade, 0x000000);
+        shade.getAllStyles().setBgTransparency(DROPDOWN_SHADE_ALPHA);
+        shade.addActionListener(evt -> closeSectionDropdown());
+
+        // The layered pane lies over the text area, so its top is the bottom of the title bar.
+        Container text = mainForm.getContentPane();
+        int paneW = text.getWidth(), paneH = text.getHeight();
+        int width = Math.min(paneW, Math.max(sectionButton.getWidth(), list.getPreferredW()));
+        int left = Math.max(0, Math.min(sectionButton.getAbsoluteX() - text.getAbsoluteX(), paneW - width));
+        int height = Math.min(list.getPreferredH(), paneH * DROPDOWN_MAX_HEIGHT_PERCENT / 100);
+        dropdownSize.setWidth(width);
+        dropdownSize.setHeight(height);
+        list.setShouldCalcPreferredSize(true);
+        Container dropdown = new Container(new LayeredLayout());
+        dropdown.add(shade).add(list);
+        ((LayeredLayout) dropdown.getLayout()).setInsets(list, "0px auto auto " + left + "px");
+
+        Container layer = mainForm.getLayeredPane(MagenAbrahamSiddur.class, true);
+        // The layer starts as a flow layout, which would shrink the shade to nothing; stretch it instead.
+        if (!(layer.getLayout() instanceof BorderLayout)) layer.setLayout(new BorderLayout());
+        layer.add(BorderLayout.CENTER, dropdown);
+        sectionDropdown = dropdown;
+        FontImage.setMaterialIcon(sectionButton, FontImage.MATERIAL_ARROW_DROP_UP, TITLE_ARROW_MM);
+        backBeforeDropdown = mainForm.getBackCommand();
+        mainForm.setBackCommand(new Command("") {
+            @Override
+            public void actionPerformed(com.codename1.ui.events.ActionEvent evt) {
+                closeSectionDropdown();
+            }
+        });
+        mainForm.revalidate();
+        if (current != null) list.scrollComponentToVisible(current);
+    }
+
+    private Font titleBoldFont;
+
+    /** The title's font in bold, for the current section in the drop-down. */
+    private Font titleBoldFont() {
+        if (titleBoldFont == null) {
+            titleBoldFont = Font.createTrueTypeFont("native:MainBold", "native:MainBold")
+                    .derive(Display.getInstance().convertToPixels(TITLE_FONT_MM), Font.STYLE_BOLD);
+        }
+        return titleBoldFont;
+    }
+
+    private void closeSectionDropdown() {
+        if (sectionDropdown == null) return;
+        Container layer = sectionDropdown.getParent();
+        sectionDropdown.remove();
+        sectionDropdown = null;
+        FontImage.setMaterialIcon(sectionButton, FontImage.MATERIAL_ARROW_DROP_DOWN, TITLE_ARROW_MM);
+        if (mainForm != null) {
+            mainForm.setBackCommand(backBeforeDropdown);
+            backBeforeDropdown = null;
+        }
+        if (layer != null) layer.repaint();
+        scroller.repaint();
+    }
+
+    /** Puts the start of {@code mark}'s section at the top of the screen (or page). */
+    private void jumpToSection(SectionMark mark) {
+        if (mark.first.getParent() != content) return; // the content was rebuilt meanwhile
+        abortTurn();
+        pageHistory.clear();
+        int y = content.getY() + mark.first.getY();
+        if (paged) {
+            showPage(y, -1);
+        } else {
+            scroller.scrollTo(y);
+            resizeVisible(); // text there may still be at an older size; keeps the section at the top
+            scroller.repaint();
+            schedulePrerender(SCROLL_SETTLE_MS);
+        }
+        jumpedMark = mark;
+        jumpedScrollY = scroller.getScrollY();
+        updateSectionTitle();
     }
 
     private Zmanim zmanimFor(long now) {
@@ -539,9 +950,36 @@ public class MagenAbrahamSiddur extends Lifecycle {
      * {@link DayConditions#HIGHLIGHT_DAYS} days its condition applies.
      */
     private void addContent(Container target, DayConditions conditions) {
+        built.clear();
+        try {
+            addContentParts(target, conditions);
+        } finally {
+            built.clear(); // only needed while building
+        }
+    }
+
+    /**
+     * Everything {@link #addContent} has added to {@link #content} so far, in order. Kept here
+     * because the container can't be asked: while an animation is running (e.g. the drawer
+     * sliding open at launch) Codename One holds back additions until it ends, so the container
+     * still looks empty mid-build.
+     */
+    private final List<Component> built = new ArrayList<>();
+
+    /** Adds {@code c} to the end of the content (see {@link #built}). */
+    private void addPart(Container target, Component c) {
+        target.add(c);
+        built.add(c);
+    }
+
+    private void addContentParts(Container target, DayConditions conditions) {
+        sectionMarks.clear();
+        titleMark = null;
+        jumpedMark = null;
+        instructionStart = 0;
         Map<?, ?> prayer = prayerById(service);
         if (prayer == null) {
-            target.add(hebrewLabel("[PLACEHOLDER: user-provided Hebrew content goes here]"));
+            addPart(target, hebrewLabel("[PLACEHOLDER: user-provided Hebrew content goes here]"));
             return;
         }
         if (inService(prayer.get("services")) && conditions.shouldShow(prayer.get("conditional"))) {
@@ -549,10 +987,13 @@ public class MagenAbrahamSiddur extends Lifecycle {
             addSections(target, asList(prayer.get("sections")), conditions,
                     conditions.isRecent(prayer.get("conditional")), 0);
         }
-        if (target.getComponentCount() == 0) {
-            target.add(hebrewLabel("[PLACEHOLDER: no " + serviceName(service) + " content yet]"));
+        if (built.isEmpty()) {
+            addPart(target, hebrewLabel("[PLACEHOLDER: no " + serviceName(service) + " content yet]"));
         }
     }
+
+    /** {@link #addEnglish} doesn't add to instruction blocks before this index in {@link #content}. */
+    private int instructionStart;
 
     /** Guards against an include that (directly or not) includes itself. */
     private static final int MAX_INCLUDE_DEPTH = 4;
@@ -572,46 +1013,320 @@ public class MagenAbrahamSiddur extends Lifecycle {
                 continue;
             }
             boolean sectionRecent = parentRecent || conditions.isRecent(section.get("conditional"));
-            addEnglish(target, asString(section.get("instruction")));
+            // The service's own titled sections (not the parts of an included prayer, nor
+            // "Click here for more info" drop-downs, nor ones marked "index": false) are listed
+            // in the title bar's section menu.
+            String title = asString(section.get("title"));
+            boolean indexed = depth == 0 && title != null && !title.trim().isEmpty()
+                    && !isTrue(section.get("collapse")) && !isFalse(section.get("index"));
+            int start = built.size();
+            if (indexed) instructionStart = start; // its instructions start a block of their own
+            if (isTrue(section.get("collapse")) && title != null && !title.trim().isEmpty()) {
+                addDropDown(target, title.trim(), section, conditions, sectionRecent, depth);
+            } else {
+                addSection(target, section, conditions, sectionRecent, depth);
+            }
+            if (indexed && built.size() > start) {
+                sectionMarks.add(new SectionMark(title.trim(), built.get(start)));
+            }
+        }
+    }
 
-            String include = asString(section.get("include"));
-            if (include != null) {
-                Map<?, ?> shared = sharedPrayers.get(include);
-                if (shared == null || depth >= MAX_INCLUDE_DEPTH) {
-                    com.codename1.io.Log.p("Content: can't include \"" + include + "\"");
-                    continue;
-                }
-                addEnglish(target, asString(shared.get("instruction")));
-                addSections(target, asList(shared.get("sections")), conditions, sectionRecent, depth + 1);
+    /**
+     * A {@code "collapse": true} section: its {@code title} as a tappable label that shows or hides
+     * the rest of the section below it. Closed unless the content says {@code "dropDownClosed": false}.
+     * A closed section isn't built until first opened, so hidden text costs nothing at load.
+     */
+    private void addDropDown(Container target, String label, Map<?, ?> section, DayConditions conditions,
+                             boolean sectionRecent, int depth) {
+        DropDown dropDown = new DropDown(label, section, conditions, sectionRecent, depth + 1);
+        addPart(target, dropDown);
+        if (isFalse(section.get("dropDownClosed"))) {
+            int start = built.size();
+            instructionStart = start;
+            addSection(target, section, conditions, sectionRecent, depth + 1);
+            dropDown.startOpen(new ArrayList<>(built.subList(start, built.size())));
+        }
+        // Instructions after it start a new block, not join one inside the drop-down.
+        instructionStart = built.size();
+    }
+
+    /** Builds a closed drop-down's section on first opening; its components, in order. */
+    private List<Component> buildDropDown(Map<?, ?> section, DayConditions conditions, boolean recent, int depth) {
+        Container holder = new Container(BoxLayout.y());
+        built.clear();
+        instructionStart = 0;
+        try {
+            addSection(holder, section, conditions, recent, depth);
+            return new ArrayList<>(built);
+        } finally {
+            built.clear();
+            holder.removeAll(); // they go into the content (see DropDown#toggle)
+        }
+    }
+
+    /**
+     * The label of a {@code "collapse": true} section ("Click here for more info"), styled as a
+     * link and sized like the instructions. Tapping it inserts the section's text right after
+     * it in {@link #content}, or takes it out again.
+     */
+    private final class DropDown extends Button implements Resizable {
+        private final Map<?, ?> section;
+        private final DayConditions conditions;
+        private final boolean recent;
+        private final int depth;
+        /** The section's components, built on first opening and kept for re-opening; null until then. */
+        private List<Component> parts;
+        private boolean open;
+        private int appliedSize;
+
+        DropDown(String label, Map<?, ?> section, DayConditions conditions, boolean recent, int depth) {
+            super(label, "DropDownLabel");
+            this.section = section;
+            this.conditions = conditions;
+            this.recent = recent;
+            this.depth = depth;
+            setTickerEnabled(false);
+            addActionListener(evt -> toggle());
+            applyFontSize(fontSize);
+        }
+
+        /** Already open: {@code built} are the section's components, added after this one. */
+        void startOpen(List<Component> built) {
+            parts = built;
+            open = true;
+            updateIcon();
+        }
+
+        void toggle() {
+            int index = content.getComponentIndex(this);
+            if (index < 0) return; // the content was rebuilt meanwhile
+            abortTurn();
+            if (open) {
+                close();
+            } else {
+                if (parts == null) parts = buildDropDown(section, conditions, recent, depth);
+                for (int i = 0; i < parts.size(); i++) content.addComponent(index + 1 + i, parts.get(i));
+                open = true;
+                updateIcon();
+            }
+            pageHistory.clear(); // later pages have moved
+            Form form = content.getComponentForm();
+            if (form != null) form.revalidate();
+            if (paged) {
+                showPage(scroller.getScrollY(), -1); // same top; the page now ends elsewhere
+            } else {
+                resizeVisible(); // text re-opened after a pinch may be at an older size
+                scroller.repaint();
+                schedulePrerender(SCROLL_SETTLE_MS);
+            }
+            scheduleCatchUp(SCROLL_SETTLE_MS); // and so may the rest of it
+            updateSectionTitle();
+        }
+
+        /** Takes the section's components (and those of any drop-down open inside it) out of the content. */
+        private void close() {
+            for (Component c : parts) {
+                if (c instanceof DropDown && ((DropDown) c).open) ((DropDown) c).close();
+                if (c instanceof HebrewParagraph) ((HebrewParagraph) c).releaseChunks();
+                content.removeComponent(c);
+            }
+            open = false;
+            updateIcon();
+        }
+
+        @Override
+        public int appliedSize() { return appliedSize; }
+
+        @Override
+        public void applyFontSize(int size) {
+            appliedSize = size;
+            Font font = englishFont();
+            if (font == null) return;
+            getAllStyles().setFont(font.derive(englishSize(size), Font.STYLE_PLAIN));
+            updateIcon();
+            setShouldCalcPreferredSize(true);
+        }
+
+        /** ▸ when closed, ▾ when open, the height of the text. */
+        private void updateIcon() {
+            float pxPerMm = Display.getInstance().convertToPixels(10) / 10f;
+            FontImage.setMaterialIcon(this,
+                    open ? FontImage.MATERIAL_ARROW_DROP_DOWN : FontImage.MATERIAL_ARROW_RIGHT,
+                    englishSize(appliedSize > 0 ? appliedSize : fontSize) / pxPerMm);
+        }
+    }
+
+    /**
+     * A picture from the content file ({@code {"image": "menorah.jpg"}}, a file in the app's
+     * resources), centred at {@link #IMAGE_WIDTH_PERCENT} of the width of the text (enlarged if
+     * the picture is smaller), or narrower if needed to fit on a page. Decoded only when first laid out, and dropped when taken off the
+     * screen (e.g. its drop-down closed), since a decoded picture takes several megabytes.
+     */
+    private final class ContentImage extends Component {
+        private final String file;
+        /** The width and page height the height was last measured for; a change (e.g. rotation) re-measures. */
+        private int measuredWidth, measuredPage;
+        /** The picture as loaded; kept only until it has been scaled. */
+        private Image original;
+        private Image scaled;
+        /** The picture's own size; 0 until loaded, -1 if it couldn't be. */
+        private int naturalW, naturalH;
+
+        ContentImage(String file) {
+            this.file = file;
+            setUIID("ContentImage");
+            setFocusable(false);
+        }
+
+        private Image load() {
+            try (InputStream in = Display.getInstance().getResourceAsStream(getClass(), "/" + file)) {
+                if (in != null) return Image.createImage(in);
+                com.codename1.io.Log.p("Content: missing image \"" + file + "\"");
+            } catch (Exception e) {
+                com.codename1.io.Log.e(e);
+            }
+            return null;
+        }
+
+        /** Loads the picture if its size isn't known yet; false if it can't be shown. */
+        private boolean ensureSize() {
+            if (naturalW == 0) {
+                original = load();
+                naturalW = original == null ? -1 : original.getWidth();
+                naturalH = original == null ? -1 : original.getHeight();
+            }
+            return naturalW > 0 && naturalH > 0;
+        }
+
+        /**
+         * Width to draw at, inside {@code width}: {@link #IMAGE_WIDTH_PERCENT} of it, or less if
+         * the picture would then be taller than a page (e.g. in landscape).
+         */
+        private int drawWidth(int width) {
+            int w = (width - getStyle().getHorizontalPadding()) * IMAGE_WIDTH_PERCENT / 100;
+            int page = pageLimit();
+            if (page > 0) w = Math.min(w, (int) ((long) page * naturalW / naturalH));
+            return Math.max(1, w);
+        }
+
+        /** The tallest the picture may be: a page, less its padding. 0 before the text area is laid out. */
+        private int pageLimit() {
+            if (scroller == null || scroller.getHeight() <= 0) return 0;
+            return Math.max(0, pageHeight() - getStyle().getVerticalPadding());
+        }
+
+        private int layoutWidth() {
+            if (getWidth() > 0) return getWidth();
+            Container parent = getParent();
+            if (parent != null && parent.getWidth() > 0) {
+                Style p = parent.getStyle();
+                return parent.getWidth() - p.getPaddingLeftNoRTL() - p.getPaddingRightNoRTL();
+            }
+            return Display.getInstance().getDisplayWidth();
+        }
+
+        @Override
+        protected Dimension calcPreferredSize() {
+            int width = layoutWidth();
+            measuredWidth = width;
+            measuredPage = pageLimit();
+            if (!ensureSize()) return new Dimension(width, 0);
+            int w = drawWidth(width);
+            return new Dimension(width, (int) ((long) w * naturalH / naturalW) + getStyle().getVerticalPadding());
+        }
+
+        /**
+         * Its height follows the width of the text and the height of a page, so a change in either
+         * (the screen rotated or the window resized) means measuring again and one more layout
+         * pass, as for a re-wrapped Hebrew paragraph. The text area is laid out before the text,
+         * so the page height is already the new one here.
+         */
+        @Override
+        public void setWidth(int width) {
+            super.setWidth(width);
+            if (width > 0 && (width != measuredWidth || pageLimit() != measuredPage)) {
+                setShouldCalcPreferredSize(true);
+                paragraphsRewrapped = true;
+            }
+        }
+
+        @Override
+        public void paint(Graphics g) {
+            if (!ensureSize()) return;
+            int w = drawWidth(getWidth());
+            int h = (int) ((long) w * naturalH / naturalW);
+            if (scaled == null || scaled.getWidth() != w || scaled.getHeight() != h) {
+                Image src = original != null ? original : load();
+                if (src == null) return;
+                scaled = src.getWidth() == w && src.getHeight() == h ? src : src.scaled(w, h);
+                original = null;
+            }
+            g.drawImage(scaled, getX() + (getWidth() - w) / 2, getY() + getStyle().getPaddingTop());
+        }
+
+        @Override
+        protected void deinitialize() {
+            super.deinitialize();
+            scaled = null;
+            original = null;
+        }
+    }
+
+    /** Adds one section that applies today (see {@link #addSections}). */
+    private void addSection(Container target, Map<?, ?> section, DayConditions conditions,
+                            boolean sectionRecent, int depth) {
+        addEnglish(target, asString(section.get("instruction")));
+
+        String include = asString(section.get("include"));
+        if (include != null) {
+            Map<?, ?> shared = sharedPrayers.get(include);
+            if (shared == null || depth >= MAX_INCLUDE_DEPTH) {
+                com.codename1.io.Log.p("Content: can't include \"" + include + "\"");
+                return;
+            }
+            addEnglish(target, asString(shared.get("instruction")));
+            addSections(target, asList(shared.get("sections")), conditions, sectionRecent, depth + 1);
+            return;
+        }
+
+        List<?> lines = asList(section.get("lines"));
+        if (lines == null) return;
+        // "smaller": true (e.g. on each Kaddish) draws the section's Hebrew at SMALLER_FONT_RATIO of the main size.
+        boolean smallerSection = isTrue(section.get("smaller"));
+        for (Object l : lines) {
+            if (!(l instanceof Map)) continue;
+            Map<?, ?> line = (Map<?, ?>) l;
+            if (!conditions.shouldShow(line.get("conditional"))) continue;
+            // "image": "<file>" shows a picture from the resources (e.g. the menorah form of Lamnatseah).
+            String image = asString(line.get("image"));
+            if (image != null && !image.trim().isEmpty()) {
+                addPart(target, new ContentImage(image.trim()));
                 continue;
             }
-
-            List<?> lines = asList(section.get("lines"));
-            if (lines == null) continue;
-            for (Object l : lines) {
-                if (!(l instanceof Map)) continue;
-                Map<?, ?> line = (Map<?, ?>) l;
-                if (!conditions.shouldShow(line.get("conditional"))) continue;
-                String text = asString(line.get("text"));
-                if (text == null) continue;
-                if (isTrue(line.get("instruction"))) {
-                    addEnglish(target, text);
-                } else {
-                    boolean recent = sectionRecent || conditions.isRecent(line.get("conditional"));
-                    // "repeat": n shows a line said several times (e.g. 3) n times over.
-                    int times = repeatCount(line.get("repeat"));
-                    for (int t = 0; t < times; t++) {
-                        Component c = hebrewLine(text, line.get("substitutions"), conditions, recent);
-                        // "blankAfter": false runs the next line straight on (e.g. after Adonai sefatai tiftach).
-                        if (isFalse(line.get("blankAfter")) && c instanceof HebrewParagraph) {
-                            ((HebrewParagraph) c).noBlankAfter();
-                        }
-                        // "align": "center" centres the line(s) instead of justifying them.
-                        if ("center".equals(line.get("align")) && c instanceof HebrewParagraph) {
-                            ((HebrewParagraph) c).center();
-                        }
-                        target.add(c);
+            String text = asString(line.get("text"));
+            if (text == null) continue;
+            if (isTrue(line.get("instruction"))) {
+                addEnglish(target, text);
+            } else {
+                boolean recent = sectionRecent || conditions.isRecent(line.get("conditional"));
+                // "repeat": n shows a line said several times (e.g. 3) n times over.
+                int times = repeatCount(line.get("repeat"));
+                for (int t = 0; t < times; t++) {
+                    Component c = hebrewLine(text, line.get("substitutions"), conditions, recent);
+                    // "blankAfter": false runs the next line straight on (e.g. after Adonai sefatai tiftach).
+                    if (isFalse(line.get("blankAfter")) && c instanceof HebrewParagraph) {
+                        ((HebrewParagraph) c).noBlankAfter();
                     }
+                    // "align": "center" centres the line(s) instead of justifying them.
+                    if ("center".equals(line.get("align")) && c instanceof HebrewParagraph) {
+                        ((HebrewParagraph) c).center();
+                    }
+                    // ... and on a single line (e.g. Adonai sefatai tiftach) draws just that line smaller.
+                    if ((smallerSection || isTrue(line.get("smaller"))) && c instanceof HebrewParagraph) {
+                        ((HebrewParagraph) c).scale(SMALLER_FONT_RATIO);
+                    }
+                    addPart(target, c);
                 }
             }
         }
@@ -639,16 +1354,17 @@ public class MagenAbrahamSiddur extends Lifecycle {
     private void addEnglish(Container target, String text) {
         if (text == null || text.trim().isEmpty()) return;
         if (isSpeakerCue(text)) {
-            target.add(new SpeakerLabel(text.trim()));
+            addPart(target, new SpeakerLabel(text.trim()));
             return;
         }
-        int count = target.getComponentCount();
-        Component last = count == 0 ? null : target.getComponentAt(count - 1);
+        int count = built.size();
+        // Not into a block from before the current titled section, so a jump to it shows its instructions.
+        Component last = count <= instructionStart ? null : built.get(count - 1);
         if (last instanceof InstructionText) {
             ((InstructionText) last).append(text);
             return;
         }
-        target.add(new InstructionText(text));
+        addPart(target, new InstructionText(text));
     }
 
     private HebrewParagraph hebrewLabel(String text) {
@@ -857,13 +1573,23 @@ public class MagenAbrahamSiddur extends Lifecycle {
         @Override
         public int appliedSize() { return appliedSize; }
 
+        /** This paragraph's size as a fraction of the main Hebrew size (e.g. {@link #SMALLER_FONT_RATIO}). */
+        private float scale = 1f;
+
+        /** Draws this paragraph at {@code ratio} of the main Hebrew size; it still follows pinch-zoom. */
+        void scale(float ratio) {
+            scale = ratio;
+            applyFontSize(appliedSize);
+        }
+
         @Override
         public void applyFontSize(int size) {
-            appliedSize = size;
+            appliedSize = size; // the main size, compared with fontSize to find text still to resize
             Font base = hebrewFont();
             if (base == null) return;
-            font = base.derive(size, Font.STYLE_PLAIN);
-            smallFont = base.derive(englishSize(size), Font.STYLE_PLAIN);
+            int own = Math.max(1, Math.round(size * scale));
+            font = base.derive(own, Font.STYLE_PLAIN);
+            smallFont = base.derive(englishSize(own), Font.STYLE_PLAIN);
             widths = null; // measured when next laid out
             wrappedWidth = -1;
             releaseChunks();
@@ -1880,6 +2606,8 @@ public class MagenAbrahamSiddur extends Lifecycle {
             // e.g. the screen was rotated: the page holds a different amount now.
             if (paged && turn == null && getHeight() != laidOutHeight) pageBottom = pageEnd(getScrollY());
             laidOutHeight = getHeight();
+            // Sections are only in place once laid out (e.g. a new prayer, or text resized above).
+            updateSectionTitle();
         }
 
         @Override
@@ -1991,6 +2719,19 @@ public class MagenAbrahamSiddur extends Lifecycle {
 
         @Override
         public void pointerPressed(int x, int y) {
+            if (sectionDropdown != null) {
+                // A tap elsewhere on the title bar (e.g. the drawer button) closes the list first;
+                // a tap on the title toggles it itself.
+                if (y < getContentPane().getAbsoluteY() && !sectionButton.contains(x, y)) {
+                    closeSectionDropdown();
+                } else {
+                    // On the list or the shade over the text: no page turns, drawer pulls or pinches.
+                    edgeStartX = -1;
+                    swipeStartX = -1;
+                    super.pointerPressed(x, y);
+                    return;
+                }
+            }
             textMoving(); // be at full frame rate from the first movement of the finger
             int width = Display.getInstance().getDisplayWidth();
             // The outermost strip is left to Codename One's own edge swipe (see EDGE_SWIPE_FRACTION).
@@ -2084,6 +2825,10 @@ public class MagenAbrahamSiddur extends Lifecycle {
 
         @Override
         public void pointerDragged(int[] x, int[] y) {
+            if (sectionDropdown != null) {
+                super.pointerDragged(x, y); // scrolls the list (see pointerPressed)
+                return;
+            }
             textMoving();
             if (x.length < 2) {
                 endPinch();
@@ -2283,6 +3028,11 @@ public class MagenAbrahamSiddur extends Lifecycle {
      * secondary. Hebrew in {@code {braces}} (read but not said) is drawn at the same size.
      */
     private static final float INSTRUCTION_FONT_RATIO = 0.5f;
+    /**
+     * Hebrew in sections or lines marked {@code "smaller": true} (each Kaddish, Adonai sefatai
+     * tiftach) is drawn at this fraction of the main Hebrew size.
+     */
+    private static final float SMALLER_FONT_RATIO = 0.85f;
     /**
      * Smallest size for English instructions. Kept separate from {@link #MIN_FONT} (the Hebrew
      * minimum): at typical Hebrew sizes the ratio gives less than MIN_FONT, so using it here

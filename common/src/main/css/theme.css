@@ -12,16 +12,95 @@ SideCommand {
     color: #222222;
     background-color: #ffffff;
     border: none;
-    padding: 3mm 4mm 3mm 4mm;
+    padding: 2mm 1mm 2mm 1mm;
+}
+
+SideCommandText {
+    color: #222222;
+    background-color: transparent;
+    border: none;
+    text-align: left;
+    padding: 0;
+    margin: 0;
+}
+
+/* The Hebrew heading at the top of the drawer (see DrawerTitle); its font is set in code. */
+DrawerTitle {
+    color: #222222;
+    background-color: #ffffff;
+    border-bottom: 1px solid #bbbbbb;
+    padding: 3mm 1mm 2mm 1mm;
+    margin: 0 0 1mm 0;
 }
 
 SideCommand.pressed {
     color: #222222;
-    background-color: #ffe3cc;
+    background-color: #d6e6f0;
+}
+
+/* The label of a "collapse": true section in the prayer text (see DropDown); its font is set in code. */
+DropDownLabel {
+    color: #032B43;
+    background-color: transparent;
+    border: none;
+    text-align: left;
+    padding: 1mm 0 1mm 0;
+    margin: 0;
+}
+
+DropDownLabel.pressed {
+    color: #032B43;
+    background-color: #d6e6f0;
+}
+
+/* A picture in the prayer text (see ContentImage), with room below it like a paragraph. */
+ContentImage {
+    background-color: transparent;
+    border: none;
+    padding: 1mm 0 3mm 0;
+    margin: 0;
 }
 
 SmallLabel {
     font-size: 3mm;
     color: #555555;
     padding: 1mm;
+}
+
+/* Sections listed by tapping the title (see openSectionDropdown); the current one is highlighted.
+   Their font is set in code to match the title (TITLE_FONT_MM). */
+SectionItem {
+    color: #222222;
+    background-color: #ffffff;
+    border: none;
+    text-align: left;
+    padding: 2mm 4mm 2mm 4mm;
+    margin: 0;
+}
+
+SectionItem.pressed {
+    color: #222222;
+    background-color: #d6e6f0;
+}
+
+SectionItemCurrent {
+    color: #222222;
+    background-color: #b3cde0;
+    border: none;
+    text-align: left;
+    padding: 2mm 4mm 2mm 4mm;
+    margin: 0;
+}
+
+SectionItemCurrent.pressed {
+    color: #222222;
+    background-color: #d6e6f0;
+}
+
+/* The section drop-down under the title (see openSectionDropdown): a white list with a thin edge. */
+SectionDropdown {
+    background-color: #ffffff;
+    border: 1px solid #bbbbbb;
+    padding: 0;
+    margin: 0;
 }

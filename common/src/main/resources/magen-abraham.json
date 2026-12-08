@@ -14,6 +14,7 @@
               "text": "אֲדֹנָי, שְׂפָתַי תִּפְתָּח, וּפִי יַגִּיד תְּהִלָּתֶֽךָ",
               "lang": "he",
               "direction": "rtl",
+              "smaller": true,
               "blankAfter": false,
               "align": "center"
             },
@@ -23,7 +24,7 @@
               "direction": "rtl"
             },
             {
-              "text": "At 'be'ahavah' one should have in mind that he is prepared to give up his life to sanctify Hashem's Name.",
+              "text": "At 'בְּאַהֲבָה' one should have in mind that he is prepared to give up his life to sanctify Hashem's Name.",
               "instruction": true
             },
             {
@@ -35,7 +36,7 @@
         {
           "id": "aseret_yeme_teshubah_addition",
           "title": "Aseret Yeme Teshubah Addition",
-          "instruction": "On Aseret Yeme Teshubah (Ten Days of Repentance), add this before continuing. If one forgot to say 'Zochreinu', see page 757, Halachah 8.",
+          "instruction": "On Aseret Yeme Teshubah (Ten Days of Repentance), add this before continuing. If one forgot to say 'זָכְרֵֽנוּ', see page 757, Halachah 8.",
           "conditional": "aseret_yeme_teshubah",
           "lines": [
             {
@@ -72,8 +73,18 @@
         {
           "id": "seasonal_rain",
           "title": "Seasonal Prayer for Rain/Dew",
-          "instruction": "Summer: from Musaf of the first day of Pesah through Shaharit of Shemini Aseret. Winter: from Musaf of Shemini Aseret through Shaharit of the first day of Pesah.",
+          "instruction": null,
           "lines": [
+            {
+              "text": "Summer: from Musaf of the first day of Pesah through Shaharit of Shemini Aseret.",
+              "instruction": true,
+              "conditional": "summer"
+            },
+            {
+              "text": "Winter: from Musaf of Shemini Aseret through Shaharit of the first day of Pesah.",
+              "instruction": true,
+              "conditional": "winter"
+            },
             {
               "text": "Summer",
               "instruction": true,
@@ -101,16 +112,21 @@
         {
           "id": "mechalel_chayim",
           "title": "Mechalel Chayim",
-          "instruction": "Enunciate clearly the letter 'ayin' in 'ba'al gevurot'. On Aseret Yeme Teshubah, add 'Mi kamocha av harachaman'. If one forgot to say 'Mi kamocha', see page 758, Halachah 9.",
+          "instruction": null,
           "lines": [
+            {
+              "text": "Enunciate clearly the letter 'ע' in 'בַּֽעַל גְּבוּרוֹת'.",
+              "instruction": true
+            },
+            {
+              "text": "On Aseret Yeme Teshubah, add 'מִי כָמֽוֹךָ אָב הָרַחְמָן'. If one forgot to say 'מִי כָמֽוֹךָ', see page 758, Halachah 9.",
+              "instruction": true,
+              "conditional": "aseret_yeme_teshubah"
+            },
             {
               "text": "מְכַלְכֵּל חַיִּים בְּחֶֽסֶד, מְחַיֵּה מֵתִים בְּרַחֲמִים רַבִּים, סוֹמֵךְ נוֹפְלִים, וְרוֹפֵא חוֹלִים, וּמַתִּיר אֲסוּרִים, וּמְקַיֵּם אֱמוּנָתוֹ לִישֵׁנֵי עָפָר. מִי כָמֽוֹךָ בַּֽעַל גְּבוּרוֹת, וּמִי דֽוֹמֶה לָּךְ, מֶֽלֶךְ מֵמִית וּמְחַיֶּה וּמַצְמִֽיחַ יְשׁוּעָה.",
               "lang": "he",
               "direction": "rtl"
-            },
-            {
-              "text": "Enunciate clearly the letter 'ayin'",
-              "instruction": true
             },
             {
               "text": "מִי כָמֽוֹךָ אָב הָרַחְמָן, זוֹכֵר יְצוּרָיו בְּרַחֲמִים לְחַיִּים:",
@@ -135,7 +151,7 @@
         {
           "id": "kedushah_intro",
           "title": "Kedushah Introduction",
-          "instruction": "During the repetition of the Amidah the congregation recites the Kedushah. They should place their feet side by side until after they answer Amen to the hazzan's blessing 'Ha'el Hakadosh'.",
+          "instruction": "During the repetition of the Amidah the congregation recites the Kedushah. They should place their feet side by side until after they answer Amen to the hazzan's blessing 'הָאֵל הַקָּדוֹשׁ'.",
           "services": ["shacharit", "mincha"],
           "lines": [
             {
@@ -160,8 +176,13 @@
         {
           "id": "ata_kadosh",
           "title": "Ata Kadosh",
-          "instruction": "On Aseret Yeme Teshubah, substitute 'Ha'el Hakadosh' with 'HaMelech Hakadosh'. If one mistakenly said 'Ha'el Hakadosh', see page 758, Halachah 10.",
+          "instruction": null,
           "lines": [
+            {
+              "text": "On Aseret Yeme Teshubah, substitute 'הָאֵל הַקָּדוֹשׁ' with 'הַמֶּֽלֶךְ הַקָּדוֹשׁ'. If one mistakenly said 'הָאֵל הַקָּדוֹשׁ', see page 758, Halachah 10.",
+              "instruction": true,
+              "conditional": "aseret_yeme_teshubah"
+            },
             {
               "text": "אַתָּה קָדוֹשׁ וְשִׁמְךָ קָדוֹשׁ, וּקְדוֹשִׁים בְּכָל־יוֹם יְהַלְלֽוּךָ סֶּֽלָה. בָּרוּךְ אַתָּה יֹהֵוָהֵ, הָאֵל הַקָּדוֹשׁ:",
               "lang": "he",
@@ -228,7 +249,7 @@
         {
           "id": "anenu",
           "title": "Anenu",
-          "instruction": "On a Communal Fast, during the repetition of the Amidah, the hazzan says this. If the hazzan forgot to say 'Anenu', and realized the omission after he already said 'Baruch Ata Hashem' at the end of 'Refeinu', he should say 'Anenu' (without the concluding blessing) in the blessing of 'Shema Koleinu' on page 70.",
+          "instruction": "On a Communal Fast, during the repetition of the Amidah, the hazzan says this. If the hazzan forgot to say 'עֲנֵֽנוּ', and realized the omission after he already said \"בָּרוּךְ אַתָּה ה'\" at the end of 'רְפָאֵֽנוּ', he should say 'עֲנֵֽנוּ' (without the concluding blessing) in the blessing of 'שְׁמַע קוֹלֵֽנוּ' on page 70.",
           "services": ["shacharit", "mincha"],
           "conditional": "communal_fast",
           "lines": [
@@ -254,8 +275,18 @@
         {
           "id": "birkat_shanim",
           "title": "Birkat Hashanim",
-          "instruction": "Summer: from the first day of Hol Hammo'ed Pesah. Winter: from Arbit of December 4th, or the 5th when the following February will have 29 days.",
+          "instruction": null,
           "lines": [
+            {
+              "text": "Summer: from the first day of Hol Hammo'ed Pesah.",
+              "instruction": true,
+              "conditional": "birkat_hashanim_summer"
+            },
+            {
+              "text": "Winter: from Arbit of December 4th, or the 5th when the following February will have 29 days.",
+              "instruction": true,
+              "conditional": "birkat_hashanim_winter"
+            },
             {
               "text": "בָּֽרְכֵֽנוּ יְהֹוָה אֱלֹהֵֽינוּ בְּכָל־מַעֲשֵׂי יָדֵֽינוּ. וּבָרֵךְ שְׁנָתֵֽנוּ בְּטַלְלֵי רָצוֹן בְּרָכָה וּנְדָבָה, וּתְהִי אַחֲרִיתָהּ חַיִּים וְשָׂבָע וְשָׁלוֹם, כַּשָּׁנִים הַטּוֹבוֹת לִבְרָכָה, כִּי אֵל טוֹב וּמֵטִיב אַֽתָּה וּמְבָרֵךְ הַשָּׁנִים. בָּרוּךְ אַתָּה יִהִוִהִ, מְבָרֵךְ הַשָּׁנִים:",
               "lang": "he",
@@ -289,7 +320,7 @@
           "instruction": null,
           "lines": [
             {
-              "text": "On Aseret Yeme Teshubah, substitute 'Melech Ohev Tzedaka U'Mishpat' with 'HaMelech HaMishpat'. If one mistakenly said 'Melech Ohev Tzedaka U'Mishpat', see page 758, Halachah 11.",
+              "text": "On Aseret Yeme Teshubah, substitute 'מֶֽלֶךְ אוֹהֵב צְדָקָה וּמִשְׁפָּט' with 'הַמֶּֽלֶךְ הַמִּשְׁפָּט'. If one mistakenly said 'מֶֽלֶךְ אוֹהֵב צְדָקָה וּמִשְׁפָּט', see page 758, Halachah 11.",
               "instruction": true,
               "conditional": "aseret_yeme_teshubah"
             },
@@ -398,7 +429,7 @@
         {
           "id": "ribono",
           "title": "Ribono Shel Olam",
-          "instruction": "It is beneficial to recite the following prayer for sustenance at this point in the silent Amidah. On days that Tahanun is not said, begin from 'Vihi Ratzon Mil'fanecha'.",
+          "instruction": "It is beneficial to recite the following prayer for sustenance at this point in the silent Amidah. On days that Tahanun is not said, begin from 'וִיהִי רָצוֹן מִלְּפָנֶֽיךָ'.",
           "services": "shacharit",
           "lines": [
             {
@@ -407,7 +438,7 @@
               "direction": "rtl"
             },
             {
-              "text": "At 'bizchut shimcha hagadol', have in mind דִיקָרְנוֹסָא",
+              "text": "At 'בִּזְכוּת שִׁמְךָ הַגָּדוֹל', have in mind דִיקָרְנוֹסָא",
               "instruction": true
             },
             {
@@ -425,7 +456,7 @@
         {
           "id": "anenu_silent",
           "title": "Anenu (Silent)",
-          "instruction": "On Communal Fast days, 'Anenu' is said here in the silent Amidah. If one forgot to say 'Anenu', he does not go back.",
+          "instruction": "On Communal Fast days, 'עֲנֵֽנוּ' is said here in the silent Amidah. If one forgot to say 'עֲנֵֽנוּ', he does not go back.",
           "services": ["shacharit", "mincha"],
           "conditional": "communal_fast",
           "lines": [
@@ -459,7 +490,7 @@
         {
           "id": "ratze_kohanim_note",
           "title": "Ratze - Kohanim",
-          "instruction": "When the hazzan reaches 'Ratze', every kohen in the synagogue must leave his place and go to the rostrum to participate in Birkat Kohanim. A kohen who fails to leave his place before the hazzan begins 'Modim', may not go up to the rostrum.",
+          "instruction": "When the hazzan reaches 'רְצֵה', every kohen in the synagogue must leave his place and go to the rostrum to participate in Birkat Kohanim. A kohen who fails to leave his place before the hazzan begins 'מוֹדִים', may not go up to the rostrum.",
           "services": "shacharit",
           "lines": []
         },
@@ -486,7 +517,7 @@
         {
           "id": "yaale_vyavo",
           "title": "Yaaleh Vyavo",
-          "instruction": "On Rosh Hodesh and Hol Hammo'ed, add this. If one forgot to say 'Yaaleh Vyavo', see page 756, Halachah 5.",
+          "instruction": "On Rosh Hodesh and Hol Hammo'ed, add this. If one forgot to say 'יַעֲלֶה וְיָבֹא', see page 756, Halachah 5.",
           "conditional": "rosh_hodesh_hol_hammoed",
           "lines": [
             {
@@ -549,8 +580,27 @@
         {
           "id": "modim",
           "title": "Modim",
-          "instruction": "During the hazzan's repetition of the Amidah, Modim de'Rabbanan is recited by the congregants in an undertone. On Hanukkah and Purim, add 'Al HaNisim'. If one forgot to say 'Al HaNisim', see page 757, Halachah 7. On Aseret Yeme Teshubah, add 'U'chtov L'chayim Tovim'. If one forgot to say 'U'chtov L'chayim', see page 758, Halachah 12.",
+          "instruction": null,
           "lines": [
+            {
+              "text": "During the hazzan's repetition of the Amidah, Modim de'Rabbanan is recited by the congregants in an undertone.",
+              "instruction": true
+            },
+            {
+              "text": "On Hanukkah, add 'עַל הַנִּסִּים'. If one forgot to say 'עַל הַנִּסִּים', see page 757, Halachah 7.",
+              "instruction": true,
+              "conditional": "hanukkah"
+            },
+            {
+              "text": "On Purim, add 'עַל הַנִּסִּים'. If one forgot to say 'עַל הַנִּסִּים', see page 757, Halachah 7.",
+              "instruction": true,
+              "conditional": "purim_al_hanisim"
+            },
+            {
+              "text": "On Aseret Yeme Teshubah, add 'וּכְתֹב לְחַיִּים טוֹבִים'. If one forgot to say 'וּכְתֹב לְחַיִּים', see page 758, Halachah 12.",
+              "instruction": true,
+              "conditional": "aseret_yeme_teshubah"
+            },
             {
               "text": "מוֹדִים אֲנַֽחְנוּ לָךְ, שֶׁאַתָּה הוּא יְהֹוָה אֱלֹהֵֽינוּ וֵאלֹהֵי אֲבוֹתֵֽינוּ לְעוֹלָם וָעֶד, צוּרֵֽנוּ צוּר חַיֵּֽינוּ וּמָגֵן יִשְׁעֵֽנוּ אַתָּה הוּא. לְדֹר וָדֹר נוֹדֶה לְךָ וּנְסַפֵּר תְּהִלָּתֶֽךָ, עַל חַיֵּֽינוּ הַמְּסוּרִים בְּיָדֶֽךָ, וְעַל נִשְׁמוֹתֵֽינוּ הַפְּקוּדוֹת לָךְ, וְעַל־נִסֶּֽיךָ שֶׁבְּכָל־יוֹם עִמָּֽנוּ, וְעַל נִפְלְאוֹתֶֽיךָ וְטוֹבוֹתֶֽיךָ שֶׁבְּכָל־עֵת, עֶֽרֶב וָבֹֽקֶר וְצָהֳרָֽיִם. הַטּוֹב כִּי־לֹא־כָלוּ רַחֲמֶֽיךָ, הַמְּרַחֵם כִּי־לֹא תַֽמּוּ חֲסָדֶֽיךָ, כִּי מֵעוֹלָם קִוִּֽינוּ לָךְ:",
               "lang": "he",
@@ -574,9 +624,22 @@
         {
           "id": "al_hanisim",
           "title": "Al HaNisim",
-          "instruction": "On Hanukkah or Purim, add this.",
+          "instruction": null,
           "conditional": "hanukkah_purim",
           "lines": [
+            {
+              "text": "On Hanukkah, add this.",
+              "instruction": true,
+              "conditional": "hanukkah"
+            },
+            {
+              "text": "On Purim, add this.",
+              "instruction": true,
+              "conditional": [
+                "purim",
+                "shushan_purim"
+              ]
+            },
             {
               "text": "עַל הַנִּסִּים, וְעַל הַפֻּרְקָן, וְעַל הַגְּבוּרוֹת, וְעַל הַתְּשׁוּעוֹת, וְעַל הַנִּפְלָאוֹת, וְעַל הַנֶּחָמוֹת, שֶׁעָשִֽׂיתָ לַאֲבוֹתֵֽינוּ בַּיָּמִים הָהֵם בַּזְּמַן הַזֶּה:",
               "lang": "he",
@@ -637,7 +700,7 @@
         {
           "id": "birkat_kohanim_intro",
           "title": "Birkat Kohanim",
-          "instruction": "If no kohanim are present, the hazzan continues with 'Eloheinu Ve'elohei Avoteinu' below. The kohanim stand on the rostrum facing the Hechal, with their backs to the congregation, and they recite this introductory prayer. If there are two or more kohanim on the rostrum, the hazzan calls out 'Kohanim'. If there is only one kohen present, the hazzan should not prompt the kohen; rather someone else should say to the kohen 'Emor'. The congregation should not look at the kohanim when they recite Birkat Kohanim. Rather, they should close their eyes and pay close attention to the blessings.",
+          "instruction": "If no kohanim are present, the hazzan continues with 'אֱלֹהֵֽינוּ וֵאלֹהֵי אֲבוֹתֵֽינוּ' below. The kohanim stand on the rostrum facing the Hechal, with their backs to the congregation, and they recite this introductory prayer. If there are two or more kohanim on the rostrum, the hazzan calls out 'Kohanim'. If there is only one kohen present, the hazzan should not prompt the kohen; rather someone else should say to the kohen 'Emor'. The congregation should not look at the kohanim when they recite Birkat Kohanim. Rather, they should close their eyes and pay close attention to the blessings.",
           "services": "shacharit",
           "lines": [
             {
@@ -659,7 +722,7 @@
         {
           "id": "birkat_kohanim_blessings",
           "title": "Birkat Kohanim Blessings",
-          "instruction": "After the kohanim say 'Yevarechecha', the congregation responds 'Ken Yehi Ratzon'. Whenever the kohanim recite Hashem's Name, the congregation responds 'Baruch Hu U'Baruch Shmo'; at the conclusion of each verse, they respond 'Amen'. The hazzan prompts the kohanim by reciting aloud one word at a time, beginning from 'Hashem'. If there is only one kohen on the rostrum, the hazzan must prompt him with 'Yevarechecha' as well.",
+          "instruction": "After the kohanim say 'יְבָרֶכְךָ', the congregation responds 'כֵּן יְהִי רָצוֹן'. Whenever the kohanim recite Hashem's Name, the congregation responds 'Baruch Hu U'Baruch Shmo'; at the conclusion of each verse, they respond 'אָמֵן'. The hazzan prompts the kohanim by reciting aloud one word at a time, beginning from 'Hashem'. If there is only one kohen on the rostrum, the hazzan must prompt him with 'יְבָרֶכְךָ' as well.",
           "services": "shacharit",
           "lines": [
             {
@@ -720,7 +783,7 @@
         {
           "id": "dream_prayer",
           "title": "Prayer for Bad Dream",
-          "instruction": "If one had a bad dream that is causing him distress, he should say this prayer while the kohanim say 'V'yasem Lacha Shalom'.",
+          "instruction": "If one had a bad dream that is causing him distress, he should say this prayer while the kohanim say 'וְיָשֵׂם לְךָ שָׁלוֹם'.",
           "services": "shacharit",
           "conditional": "bad_dream",
           "lines": [
@@ -734,8 +797,13 @@
         {
           "id": "sim_shalom",
           "title": "Sim Shalom",
-          "instruction": "On Aseret Yeme Teshubah, add 'U'v'Sefer Chayim'. If one forgot to say 'U'v'Sefer Chayim', see page 758, Halachah 13.",
+          "instruction": null,
           "lines": [
+            {
+              "text": "On Aseret Yeme Teshubah, add 'וּבְסֵֽפֶר חַיִּים'. If one forgot to say 'וּבְסֵֽפֶר חַיִּים', see page 758, Halachah 13.",
+              "instruction": true,
+              "conditional": "aseret_yeme_teshubah"
+            },
             {
               "text": "שִׂים שָׁלוֹם טוֹבָה וּבְרָכָה, חַיִּים חֵן וָחֶֽסֶד, צְדָקָה וְרַחֲמִים, עָלֵֽינוּ וְעַל־כָּל־יִשְׂרָאֵל עַמֶּֽךָ. וּבָֽרְכֵֽנוּ אָבִֽינוּ כֻּלָּֽנוּ כְּאֶחָד בְּאוֹר פָּנֶֽיךָ, כִּי בְאוֹר פָּנֶֽיךָ נָתַֽתָּ לָּֽנוּ יְהֹוָה אֱלֹהֵֽינוּ, תּוֹרָה וְחַיִּים, אַהֲבָה וָחֶֽסֶד, צְדָקָה וְרַחֲמִים, בְּרָכָה וְשָׁלוֹם. וְטוֹב בְּעֵינֶֽיךָ לְבָֽרְכֵֽנוּ וּלְבָרֵךְ אֶת־כָּל־עַמְּךָ יִשְׂרָאֵל, בְּרֹב עֹז וְשָׁלוֹם.",
               "lang": "he",
@@ -825,7 +893,7 @@
         {
           "id": "conclusion",
           "title": "Conclusion",
-          "instruction": "Bow at the waist and take three moderately sized steps back while still bent over. After taking three steps back, while still bowed forward, turn to the left and say 'Oseh Shalom Bimromav'; bow to the right and say 'Hu B'rachamav Ya'aseh Shalom Aleinu'; then bow forward and say 'V'al Kol Amo Yisrael'; then straighten the body and say 'V'imru Amen'. If by taking three steps back as instructed above one will enter within four amot (approximately 6 feet) of a person standing behind him who has not yet completed the Amidah, he should not take the three steps back at this time; rather, he should wait until the person behind him finishes the Amidah before taking three steps back. While waiting to take three steps back, he may respond as necessary, even with 'Baruch Hu U'Baruch Shmo'.",
+          "instruction": "Bow at the waist and take three moderately sized steps back while still bent over. After taking three steps back, while still bowed forward, turn to the left and say 'עֹשֶׂה שָׁלוֹם בִּמְרוֹמָיו'; bow to the right and say 'הוּא בְּרַחֲמָיו יַעֲשֶׂה שָׁלוֹם עָלֵֽינוּ'; then bow forward and say 'וְעַל כָּל־עַמּוֹ יִשְׂרָאֵל'; then straighten the body and say 'וְאִמְרוּ אָמֵן'. If by taking three steps back as instructed above one will enter within four amot (approximately 6 feet) of a person standing behind him who has not yet completed the Amidah, he should not take the three steps back at this time; rather, he should wait until the person behind him finishes the Amidah before taking three steps back. While waiting to take three steps back, he may respond as necessary, even with 'Baruch Hu U'Baruch Shmo'.",
           "lines": [
             {
               "text": "עֹשֶׂה שָׁלוֹם בִּמְרוֹמָיו, הוּא בְּרַחֲמָיו יַעֲשֶׂה שָׁלוֹם עָלֵֽינוּ, וְעַל כָּל־עַמּוֹ יִשְׂרָאֵל, וְאִמְרוּ אָמֵן:",
