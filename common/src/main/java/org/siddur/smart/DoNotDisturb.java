@@ -1,5 +1,6 @@
 package org.siddur.smart;
 
+import com.codename1.io.Preferences;
 import com.codename1.io.Storage;
 import com.codename1.system.NativeLookup;
 import com.codename1.ui.Command;
@@ -20,6 +21,12 @@ final class DoNotDisturb {
     /** {@code NotificationManager.INTERRUPTION_FILTER_PRIORITY}: what the system Do Not Disturb toggle uses. */
     private static final int FILTER_PRIORITY = 2;
     private static final String NEVER_ASK_KEY = "siddur.dndNeverAsk";
+    /**
+     * Saved copy of {@link #turnedOn}. If the app is killed while open (a reinstall, a crash, a
+     * force-stop) it gets no chance to turn Do Not Disturb off, and without this note the next
+     * start would take Do Not Disturb for the user's own and never turn it off.
+     */
+    private static final String TURNED_ON_KEY = "siddur.dndTurnedOn";
 
     private final DoNotDisturbNative dnd;
     /** True while Do Not Disturb is on because this app turned it on. */
@@ -49,17 +56,29 @@ final class DoNotDisturb {
             askForAccess();
             return;
         }
+        int filter = dnd.getFilter();
+        if (Preferences.get(TURNED_ON_KEY, false)) {
+            // This app turned it on last time and was killed before it could turn it off. Still in
+            // the mode the app sets: it is ours, so keep it on now and turn it off on leaving.
+            if (filter == FILTER_PRIORITY) {
+                turnedOn = true;
+                return;
+            }
+            Preferences.delete(TURNED_ON_KEY); // changed by the user meanwhile: theirs now
+        }
         // If Do Not Disturb is already on (set by the user or a schedule), leave it alone and
         // don't turn it off later either.
-        if (dnd.getFilter() != FILTER_ALL) return;
+        if (filter != FILTER_ALL) return;
         dnd.setFilter(FILTER_PRIORITY);
         turnedOn = true;
+        Preferences.set(TURNED_ON_KEY, true);
     }
 
     /** Called when the app leaves the foreground. */
     void restore() {
         if (dnd == null || !turnedOn) return;
         turnedOn = false;
+        Preferences.delete(TURNED_ON_KEY);
         // Only undo our own change: if the user switched modes meanwhile, keep their choice.
         if (dnd.hasAccess() && dnd.getFilter() == FILTER_PRIORITY) dnd.setFilter(FILTER_ALL);
     }

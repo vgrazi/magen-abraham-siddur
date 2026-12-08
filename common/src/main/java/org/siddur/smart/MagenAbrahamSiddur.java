@@ -61,10 +61,12 @@ public class MagenAbrahamSiddur extends Lifecycle {
     private int fontSize;
     /** Colour of Hebrew that is included or changed because of the date (conditionals and substitutions). */
     private static final int HIGHLIGHT_COLOR = 0xcc0000;
-    /** Dark navy, behind the title bar. */
-    private static final int TITLE_BAR_COLOR = 0x032B43;
+    /** Blue, behind the title bar. */
+    private static final int TITLE_BAR_COLOR = 0x064A75;
     /** The title bar's text and icons, light enough to read on {@link #TITLE_BAR_COLOR}. */
     private static final int TITLE_TEXT_COLOR = 0xffffff;
+    /** Behind a title-bar button (drawer, overflow, back) while it is pressed: a lighter {@link #TITLE_BAR_COLOR}. */
+    private static final int TITLE_BUTTON_PRESSED_COLOR = 0x2B658A;
     /**
      * Behind the prayer text. It must be painted opaque: with a see-through page, each repaint draws
      * over the last frame without clearing it, so after the text shrinks the old, larger rendering
@@ -170,7 +172,7 @@ public class MagenAbrahamSiddur extends Lifecycle {
         drawerNames.add(ZMANIM);
         int drawerFontSize = drawerFontSize(drawerNames);
         Font drawerFont = englishFont().derive(drawerFontSize, Font.STYLE_PLAIN);
-        form.getToolbar().addComponentToSideMenu(new DrawerTitle(DRAWER_TITLE, drawerTitleFont(drawerFontSize)));
+        form.getToolbar().addComponentToSideMenu(new DrawerTitle(DRAWER_TITLE, drawerTitleFonts(drawerFontSize)));
         for (Map<?, ?> prayer : prayers) {
             final String id = asString(prayer.get("id"));
             if (id == null) continue;
@@ -414,6 +416,17 @@ public class MagenAbrahamSiddur extends Lifecycle {
                 props.put(id + state + "fgColor", Integer.toHexString(TITLE_TEXT_COLOR));
             }
         }
+        // The drawer / overflow / back buttons: the native theme puts a light grey circle behind
+        // them, which hides the white icons. Show the bar's navy instead, slightly lighter while pressed.
+        for (String state : new String[]{".", ".sel#", ".press#"}) {
+            boolean pressed = state.equals(".press#");
+            props.put("TitleCommand" + state + "border", com.codename1.ui.plaf.Border.createEmpty());
+            props.put("TitleCommand" + state + "bgType", Style.BACKGROUND_NONE);
+            props.put("TitleCommand" + state + "bgColor", Integer.toHexString(TITLE_BUTTON_PRESSED_COLOR));
+            props.put("TitleCommand" + state + "transparency", pressed ? "255" : "0");
+            props.put("TitleCommand" + state + "elevation", 0);
+            props.put("TitleCommand" + state + "surface", Boolean.FALSE);
+        }
         props.put("@menuImageSize", TITLE_ICON_MM);
         props.put("@overflowImageSize", TITLE_ICON_MM);
         // Codename One sizes the drawer by how much of the screen it leaves uncovered.
@@ -436,8 +449,13 @@ public class MagenAbrahamSiddur extends Lifecycle {
     private static final String[] DRAWER_TITLE = {"סידור", "מגן אברהם"};
     /** Size of {@link #DRAWER_TITLE} relative to the drawer's entries (shrunk if a line doesn't fit). */
     private static final float DRAWER_TITLE_RATIO = 2.5f;
+    /**
+     * Size of each line of {@link #DRAWER_TITLE} relative to the heading's full size
+     * ({@link #DRAWER_TITLE_RATIO}): סידור at 85% of מגן אברהם.
+     */
+    private static final float[] DRAWER_TITLE_LINE_SCALE = {0.85f, 1f};
     /** Gap between the heading's words (e.g. מגן and אברהם), in widths of a normal space. */
-    private static final float DRAWER_TITLE_WORD_GAP = 2.5f;
+    private static final float DRAWER_TITLE_WORD_GAP = 3f;
 
     /**
      * Width, in pixels, available for text across the drawer. Measured against the narrow
@@ -465,32 +483,40 @@ public class MagenAbrahamSiddur extends Lifecycle {
     }
 
     /**
-     * The drawer heading's font: the Hebrew prayer font at {@link #DRAWER_TITLE_RATIO} times the
-     * entries' size, made smaller if needed so each of its lines fits across the drawer.
+     * The drawer heading's fonts, one per line: the Hebrew prayer font at {@link #DRAWER_TITLE_RATIO}
+     * times the entries' size, scaled per line by {@link #DRAWER_TITLE_LINE_SCALE}, all made smaller
+     * together if needed so each line fits across the drawer.
      */
-    private Font drawerTitleFont(int entrySize) {
+    private Font[] drawerTitleFonts(int entrySize) {
         int room = drawerRoom();
         int min = Math.max(1, Display.getInstance().convertToPixels(DRAWER_FONT_MIN_MM));
         int size = Math.max(min, Math.round(entrySize * DRAWER_TITLE_RATIO));
-        Font font = hebrewFont().derive(size, Font.STYLE_PLAIN);
-        while (size > min && DrawerTitle.widestLine(font, DRAWER_TITLE) > room) {
-            font = hebrewFont().derive(--size, Font.STYLE_PLAIN);
+        while (true) {
+            Font[] fonts = new Font[DRAWER_TITLE.length];
+            int widest = 0;
+            for (int i = 0; i < fonts.length; i++) {
+                float scale = i < DRAWER_TITLE_LINE_SCALE.length ? DRAWER_TITLE_LINE_SCALE[i] : 1f;
+                fonts[i] = hebrewFont().derive(Math.max(1, Math.round(size * scale)), Font.STYLE_PLAIN);
+                widest = Math.max(widest, DrawerTitle.lineWidth(fonts[i], DRAWER_TITLE[i].split(" ")));
+            }
+            if (size <= min || widest <= room) return fonts;
+            size--;
         }
-        return font;
     }
 
     /**
-     * The Hebrew heading at the top of the drawer, each line centred. Drawn word by word from the
-     * right, as the prayer text is, rather than relying on a Label's handling of Hebrew.
+     * The Hebrew heading at the top of the drawer, each line centred in its own font. Drawn word by
+     * word from the right, as the prayer text is, rather than relying on a Label's handling of Hebrew.
      */
     private static final class DrawerTitle extends Component {
         private final String[][] lines;
+        private final Font[] fonts;
 
-        DrawerTitle(String[] text, Font font) {
+        DrawerTitle(String[] text, Font[] fonts) {
             lines = new String[text.length][];
             for (int i = 0; i < text.length; i++) lines[i] = text[i].split(" ");
+            this.fonts = fonts;
             setUIID("DrawerTitle");
-            getAllStyles().setFont(font);
             setFocusable(false);
         }
 
@@ -505,32 +531,28 @@ public class MagenAbrahamSiddur extends Lifecycle {
             return width;
         }
 
-        static int widestLine(Font font, String[] text) {
-            int widest = 0;
-            for (String line : text) widest = Math.max(widest, lineWidth(font, line.split(" ")));
-            return widest;
-        }
-
         @Override
         protected Dimension calcPreferredSize() {
             Style s = getStyle();
-            Font f = s.getFont();
-            int widest = 0;
-            for (String[] words : lines) widest = Math.max(widest, lineWidth(f, words));
-            return new Dimension(widest + s.getHorizontalPadding(),
-                    f.getHeight() * lines.length + s.getVerticalPadding());
+            int widest = 0, height = 0;
+            for (int i = 0; i < lines.length; i++) {
+                widest = Math.max(widest, lineWidth(fonts[i], lines[i]));
+                height += fonts[i].getHeight();
+            }
+            return new Dimension(widest + s.getHorizontalPadding(), height + s.getVerticalPadding());
         }
 
         @Override
         public void paint(Graphics g) {
             Style s = getStyle();
-            Font f = s.getFont();
-            g.setFont(f);
             g.setColor(s.getFgColor());
             int inner = getWidth() - s.getHorizontalPadding();
-            int space = wordGap(f);
             int y = getY() + s.getPaddingTop();
-            for (String[] words : lines) {
+            for (int i = 0; i < lines.length; i++) {
+                String[] words = lines[i];
+                Font f = fonts[i];
+                g.setFont(f);
+                int space = wordGap(f);
                 int x = getX() + s.getPaddingLeftNoRTL() + (inner + lineWidth(f, words)) / 2; // right end of the line
                 for (String w : words) {
                     x -= f.stringWidth(w);
@@ -924,6 +946,9 @@ public class MagenAbrahamSiddur extends Lifecycle {
     /** Paints a component with a solid colour, replacing whatever the native theme draws. */
     private static void fillBackground(Component c, int color) {
         Style s = c.getAllStyles();
+        // A border is painted instead of the background colour, and Android's native theme gives
+        // the title bar one (light grey), which would hide the colour set here.
+        s.setBorder(com.codename1.ui.plaf.Border.createEmpty());
         s.setBgImage(null);
         s.setBackgroundType(Style.BACKGROUND_NONE);
         s.setBgColor(color);
@@ -2716,9 +2741,15 @@ public class MagenAbrahamSiddur extends Lifecycle {
         /** Where a press that might be a pull from the left edge started; -1 when there isn't one. */
         private int edgeStartX = -1;
         private int edgeStartY;
+        /**
+         * Whether the drawer was closed when this gesture began, so that if it is open when the finger
+         * lifts, this gesture pulled it open. See {@link #pointerReleased}.
+         */
+        private boolean drawerClosedAtPress;
 
         @Override
         public void pointerPressed(int x, int y) {
+            drawerClosedAtPress = !getToolbar().isSideMenuShowing();
             if (sectionDropdown != null) {
                 // A tap elsewhere on the title bar (e.g. the drawer button) closes the list first;
                 // a tap on the title toggles it itself.
@@ -2878,7 +2909,21 @@ public class MagenAbrahamSiddur extends Lifecycle {
             edgeStartX = -1;
             endPinch();
             releaseSwipe();
+            // Codename One closes an open drawer whenever the finger lifts to the right of it, as if
+            // the text beside it had been tapped. A pull that opens the drawer easily ends there, and
+            // the drawer would snap shut, so for that pull the lift counts as on the drawer's edge and
+            // the drawer finishes opening. Only for a pull: when the press was on an open drawer, it may
+            // have been on an entry, and a lift moved back onto that entry would select it.
+            if (drawerClosedAtPress && getToolbar().isSideMenuShowing()) {
+                x = Math.min(x, drawerWidth() - 1);
+            }
+            drawerClosedAtPress = false;
             super.pointerReleased(x, y);
+        }
+
+        /** The open drawer's width in pixels, worked out the way Codename One sizes it (see {@link #DRAWER_WIDTH_PERCENT}). */
+        private int drawerWidth() {
+            return Display.getInstance().getDisplayWidth() * DRAWER_WIDTH_PERCENT / 100;
         }
 
         private void endPinch() {
